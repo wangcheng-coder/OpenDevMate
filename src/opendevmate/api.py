@@ -113,7 +113,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.22")
+    app = FastAPI(title="OpenDevMate", version="0.1.23")
     install(app)
     mount(app)
     _mount_console(app)
@@ -193,6 +193,10 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
                 unassigned=unassigned,
             )
         )
+
+    @app.get("/api/projects/{project_id}/tasks/export")
+    def export_tasks(project_id: str, include_deleted: bool = False):
+        return run(lambda: app.state.store.export_tasks(project_id, include_deleted))
 
     @app.post("/api/tasks/{task_id}/notes")
     def add_note(task_id: str, body: NoteIn):

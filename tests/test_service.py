@@ -1085,3 +1085,39 @@ def test_api_bulk_transition_rejects_empty_list(tmp_path: Path):
     assert partial.status_code == 400
     listed = client.get(f"/api/projects/{created['id']}/tasks")
     assert [item["status"] for item in listed.json()] == ["ready", "ready"]
+
+
+def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    kept = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "留下", "priority": "high", "tags": ["api"]},
+    ).json()
+    dropped = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "删掉"}).json()
+    client.post(f"/api/tasks/{dropped['id']}/delete")
+    exported = client.get(f"/api/projects/{created['id']}/tasks/export")
+    assert exported.status_code == 200
+    body = exported.json()
+    assert body["version"] == 1
+    assert body["project_id"] == created["id"]
+    assert [item["id"] for item in body["tasks"]] == [kept["id"]]
+    assert body["tasks"][0]["title"] == "留下"
+    assert body["tasks"][0]["status"] == "draft"
+    assert body["tasks"][0]["priority"] == "high"
+    assert body["tasks"][0]["tags"] == ["api"]
+    assert "deleted_at" not in body["tasks"][0]
+    again = client.get(f"/api/projects/{created['id']}/tasks/export", params={"include_deleted": "true"})
+    included = {item["id"]: item for item in again.json()["tasks"]}
+    assert included[dropped["id"]]["deleted_at"]
+    assert included[kept["id"]]["deleted_at"] is None
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert listed.json()[0]["id"] == kept["id"]
+    assert listed.json()[0]["status"] == "draft"
+    client.post(f"/api/projects/{created['id']}/archive")
+    archived = client.get(f"/api/projects/{created['id']}/tasks/export")
+    assert archived.status_code == 200
+    assert [item["id"] for item in archived.json()["tasks"]] == [kept["id"]]
+    missing = client.get("/api/projects/missing/tasks/export")
+    assert missing.status_code == 400

@@ -269,6 +269,31 @@ class Store:
         tasks.sort(key=_priority_key)
         return tasks
 
+    def export_tasks(self, project_id: str, include_deleted: bool = False) -> dict:
+        """导出任务 JSON。默认不含已软删除的任务，也不改任务状态。"""
+        self.get_project(project_id)
+        tasks = self.list_tasks(project_id, include_deleted=include_deleted)
+        rows = []
+        for task in tasks:
+            row = {
+                "id": task["id"],
+                "parent_id": task.get("parent_id"),
+                "title": task.get("title") or "",
+                "description": task.get("description") or "",
+                "status": task.get("status"),
+                "priority": task.get("priority"),
+                "assignee": task.get("assignee") or "",
+                "due_date": task.get("due_date"),
+                "tags": list(task.get("tags") or []),
+                "estimate_hours": task.get("estimate_hours"),
+                "block_reason": task.get("block_reason") or "",
+                "created_at": task.get("created_at"),
+            }
+            if include_deleted:
+                row["deleted_at"] = task.get("deleted_at")
+            rows.append(row)
+        return {"version": 1, "project_id": project_id, "tasks": rows}
+
     def add_note(self, task_id: str, body: str, author: str = "") -> dict:
         """给任务记一条活动备注。任何状态都可以记，不改变任务状态。"""
         self.get_task(task_id)
