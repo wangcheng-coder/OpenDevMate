@@ -1306,6 +1306,41 @@ def test_api_due_soon_filter_rejects_combined_overdue(tmp_path: Path):
     assert english.json()["detail"] == "Cannot filter by overdue and due soon at the same time"
 
 
+def test_export_activity_skips_deleted_tasks_and_keeps_status(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    kept = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "留下", "priority": "high"}).json()
+    dropped = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "删掉"}).json()
+    first = client.post(f"/api/tasks/{dropped['id']}/notes", json={"body": "先写的", "author": "ada"}).json()
+    second = client.post(f"/api/tasks/{kept['id']}/notes", json={"body": "后写的", "author": "ada"}).json()
+    client.post(f"/api/tasks/{dropped['id']}/delete")
+    exported = client.get(f"/api/projects/{created['id']}/activity/export")
+    assert exported.status_code == 200
+    body = exported.json()
+    assert body["version"] == 1
+    assert body["project_id"] == created["id"]
+    assert [item["id"] for item in body["notes"]] == [second["id"]]
+    assert body["notes"][0]["body"] == "后写的"
+    assert body["notes"][0]["task_title"] == "留下"
+    assert body["notes"][0]["author"] == "ada"
+    assert "deleted_at" not in body["notes"][0]
+    again = client.get(f"/api/projects/{created['id']}/activity/export", params={"include_deleted": "true"})
+    included = {item["id"]: item for item in again.json()["notes"]}
+    assert [item["id"] for item in again.json()["notes"]] == [first["id"], second["id"]]
+    assert included[first["id"]]["deleted_at"]
+    assert included[second["id"]]["deleted_at"] is None
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert listed.json()[0]["id"] == kept["id"]
+    assert listed.json()[0]["status"] == "draft"
+    client.post(f"/api/projects/{created['id']}/archive")
+    archived = client.get(f"/api/projects/{created['id']}/activity/export")
+    assert archived.status_code == 200
+    assert [item["id"] for item in archived.json()["notes"]] == [second["id"]]
+    missing = client.get("/api/projects/missing/activity/export")
+    assert missing.status_code == 400
+
+
 def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     app = create_app(Store(":memory:"), tmp_path)
     client = TestClient(app)
