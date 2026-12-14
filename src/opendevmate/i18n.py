@@ -158,6 +158,8 @@ EN = {
     "链接标题最多 80 个字符": "A link title can be at most 80 characters",
     "这个链接已经登记": "This link is already recorded",
     "一个任务最多 8 个链接": "A task can have at most 8 links",
+    "项目已经归档": "The project is already archived",
+    "已归档的项目不能新建任务": "An archived project cannot accept new tasks",
 }
 
 PATTERNS = [

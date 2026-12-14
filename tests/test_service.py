@@ -934,3 +934,88 @@ def test_api_task_links_reject_empty_url(tmp_path: Path):
     assert english.json()["detail"] == "A link URL must be http or https and at most 500 characters"
     missing = client.get("/api/tasks/missing/links")
     assert missing.status_code == 400
+
+
+def test_archive_project_hides_it_without_changing_tasks():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    other = store.create_project("留下", "还在用")
+    task = store.create_task(project["id"], "旧任务", "不要改状态", priority="high")
+    kept = store.create_task(other["id"], "还在", "")
+    archived = store.archive_project(project["id"])
+    assert archived["archived_at"]
+    assert store.get_task(task["id"])["status"] == "draft"
+    assert [item["id"] for item in store.list_projects()] == [other["id"]]
+    assert [item["id"] for item in store.list_projects(include_archived=True)] == [project["id"], other["id"]]
+    assert [item["id"] for item in store.list_tasks(project["id"])] == [task["id"]]
+    board = store.dashboard()
+    assert board["project_count"] == 1
+    assert board["task_count"] == 1
+    assert board["tasks_by_status"]["draft"] == 1
+    with pytest.raises(DomainError):
+        store.archive_project(project["id"])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "新的", "不行")
+    assert [item["id"] for item in store.list_tasks(project["id"])] == [task["id"]]
+    assert kept["status"] == "draft"
+    with pytest.raises(DomainError):
+        store.archive_project("missing")
+
+
+def test_legacy_projects_are_not_archived(tmp_path: Path):
+    legacy = tmp_path / "legacy-archive.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at) VALUES (?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "ready", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_project("p1")["archived_at"] is None
+    assert [item["id"] for item in upgraded.list_projects()] == ["p1"]
+    archived = upgraded.archive_project("p1")
+    assert archived["archived_at"]
+    assert upgraded.get_task("t1")["status"] == "ready"
+    assert upgraded.list_projects() == []
+
+
+def test_api_archive_project_rejects_second_archive(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "留下"})
+    saved = client.post(f"/api/projects/{created['id']}/archive")
+    assert saved.status_code == 200
+    assert saved.json()["archived_at"]
+    listed = client.get("/api/projects")
+    assert listed.json() == []
+    included = client.get("/api/projects", params={"include_archived": "true"})
+    assert included.json()[0]["id"] == created["id"]
+    again = client.post(f"/api/projects/{created['id']}/archive")
+    assert again.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/archive",
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "The project is already archived"
+    rejected = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "新的"})
+    assert rejected.status_code == 400
+    assert client.get(f"/api/projects/{created['id']}/tasks").json()[0]["status"] == "draft"

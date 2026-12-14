@@ -62,7 +62,7 @@ class Store:
             """
             CREATE TABLE IF NOT EXISTS projects (
               id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
-              repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+              repo_url TEXT NOT NULL, created_at TEXT NOT NULL, archived_at TEXT
             );
             CREATE TABLE IF NOT EXISTS tasks (
               id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
@@ -114,6 +114,10 @@ class Store:
             );
             """
         )
+        project_columns = {row[1] for row in self.conn.execute("PRAGMA table_info(projects)")}
+        if "archived_at" not in project_columns:
+            self.conn.execute("ALTER TABLE projects ADD COLUMN archived_at TEXT")
+            self.conn.commit()
         columns = {row[1] for row in self.conn.execute("PRAGMA table_info(tasks)")}
         if "block_reason" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN block_reason TEXT NOT NULL DEFAULT ''")
@@ -144,13 +148,26 @@ class Store:
             raise DomainError("项目名称和说明都不能为空")
         row = {"id": _id(), "name": name, "description": description, "repo_url": repo_url.strip(), "created_at": _now()}
         self.conn.execute(
-            "INSERT INTO projects VALUES (:id,:name,:description,:repo_url,:created_at)", row
+            "INSERT INTO projects (id,name,description,repo_url,created_at) VALUES (:id,:name,:description,:repo_url,:created_at)",
+            row,
         )
         self.conn.commit()
         return row
 
-    def list_projects(self) -> list[dict]:
-        return [dict(r) for r in self.conn.execute("SELECT * FROM projects ORDER BY created_at")]
+    def list_projects(self, include_archived: bool = False) -> list[dict]:
+        rows = [dict(r) for r in self.conn.execute("SELECT * FROM projects ORDER BY created_at")]
+        if include_archived:
+            return rows
+        return [row for row in rows if not row.get("archived_at")]
+
+    def archive_project(self, project_id: str) -> dict:
+        """归档项目。不删除任务，也不改变任务状态。"""
+        project = self.get_project(project_id)
+        if project.get("archived_at"):
+            raise DomainError("项目已经归档")
+        self.conn.execute("UPDATE projects SET archived_at=? WHERE id=?", (_now(), project_id))
+        self.conn.commit()
+        return self.get_project(project_id)
 
     def get_project(self, project_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -170,7 +187,9 @@ class Store:
         assignee: str | None = None,
         estimate_hours: float | int | str | None = None,
     ) -> dict:
-        self.get_project(project_id)
+        project = self.get_project(project_id)
+        if project.get("archived_at"):
+            raise DomainError("已归档的项目不能新建任务")
         title = title.strip()
         if not title:
             raise DomainError("任务标题不能为空")
@@ -613,7 +632,8 @@ class Store:
 
     def dashboard(self) -> dict:
         projects = self.list_projects()
-        tasks = self.list_tasks()
+        visible = {project["id"] for project in projects}
+        tasks = [task for task in self.list_tasks() if task["project_id"] in visible]
         by_status = {name: 0 for name in TRANSITIONS}
         for task in tasks:
             by_status[task["status"]] = by_status.get(task["status"], 0) + 1
