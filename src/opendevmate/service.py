@@ -175,6 +175,15 @@ class Store:
         self.conn.commit()
         return self.get_project(project_id)
 
+    def unarchive_project(self, project_id: str) -> dict:
+        """取消归档。不删除任务，也不改变任务状态。"""
+        project = self.get_project(project_id)
+        if not project.get("archived_at"):
+            raise DomainError("项目还没有归档")
+        self.conn.execute("UPDATE projects SET archived_at=NULL WHERE id=?", (project_id,))
+        self.conn.commit()
+        return self.get_project(project_id)
+
     def get_project(self, project_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         if row is None:

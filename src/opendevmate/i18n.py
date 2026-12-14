@@ -170,6 +170,7 @@ EN = {
     "这个链接已经登记": "This link is already recorded",
     "一个任务最多 8 个链接": "A task can have at most 8 links",
     "项目已经归档": "The project is already archived",
+    "项目还没有归档": "The project is not archived",
     "已归档的项目不能新建任务": "An archived project cannot accept new tasks",
     "任务编号必须是列表": "Task ids must be a list",
     "任务编号不能为空": "A task id cannot be empty",

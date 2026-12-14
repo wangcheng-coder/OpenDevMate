@@ -117,7 +117,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.27")
+    app = FastAPI(title="OpenDevMate", version="0.1.28")
     install(app)
     mount(app)
     _mount_console(app)
@@ -145,6 +145,10 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.post("/api/projects/{project_id}/archive")
     def archive_project(project_id: str):
         return run(lambda: app.state.store.archive_project(project_id))
+
+    @app.post("/api/projects/{project_id}/unarchive")
+    def unarchive_project(project_id: str):
+        return run(lambda: app.state.store.unarchive_project(project_id))
 
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: str):

@@ -1341,6 +1341,56 @@ def test_export_activity_skips_deleted_tasks_and_keeps_status(tmp_path: Path):
     assert missing.status_code == 400
 
 
+def test_unarchive_project_shows_it_again_without_changing_tasks():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    other = store.create_project("留下", "还在用")
+    task = store.create_task(project["id"], "旧任务", "不要改状态", priority="high")
+    with pytest.raises(DomainError):
+        store.unarchive_project(project["id"])
+    store.archive_project(project["id"])
+    assert [item["id"] for item in store.list_projects()] == [other["id"]]
+    restored = store.unarchive_project(project["id"])
+    assert restored["archived_at"] is None
+    assert store.get_task(task["id"])["status"] == "draft"
+    assert [item["id"] for item in store.list_projects()] == [project["id"], other["id"]]
+    board = store.dashboard()
+    assert board["project_count"] == 2
+    assert board["task_count"] == 1
+    created = store.create_task(project["id"], "新的", "可以再建")
+    assert created["status"] == "draft"
+    with pytest.raises(DomainError):
+        store.unarchive_project(project["id"])
+    with pytest.raises(DomainError):
+        store.unarchive_project("missing")
+    assert store.get_task(task["id"])["status"] == "draft"
+
+
+def test_api_unarchive_rejects_project_that_is_not_archived(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "留下"})
+    early = client.post(f"/api/projects/{created['id']}/unarchive")
+    assert early.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/unarchive",
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "The project is not archived"
+    client.post(f"/api/projects/{created['id']}/archive")
+    saved = client.post(f"/api/projects/{created['id']}/unarchive")
+    assert saved.status_code == 200
+    assert saved.json()["archived_at"] is None
+    listed = client.get("/api/projects")
+    assert listed.json()[0]["id"] == created["id"]
+    assert client.get(f"/api/projects/{created['id']}/tasks").json()[0]["status"] == "draft"
+    again = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "新的"})
+    assert again.status_code == 200
+    missing = client.post("/api/projects/missing/unarchive")
+    assert missing.status_code == 400
+
+
 def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     app = create_app(Store(":memory:"), tmp_path)
     client = TestClient(app)
