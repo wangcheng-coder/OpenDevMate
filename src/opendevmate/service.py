@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "dist", "build", "target"}
@@ -241,6 +241,7 @@ class Store:
         assignee: str | None = None,
         include_deleted: bool = False,
         unassigned: bool = False,
+        due_within: int | None = None,
     ) -> list[dict]:
         """按状态、关键字、是否过期、标签和负责人筛选，再按优先级从高到低排列。同一优先级按创建时间。默认不列出已软删除的任务。"""
         status_name = (status or "").strip()
@@ -249,8 +250,11 @@ class Store:
         needle = (keyword or "").strip().casefold()
         wanted_tag = _normalize_tag_filter(tag)
         wanted_assignee = _normalize_assignee_filter(assignee)
+        soon_days = _normalize_due_within(due_within)
         if unassigned and wanted_assignee:
             raise DomainError("不能同时按负责人和未分配筛选")
+        if overdue and soon_days is not None:
+            raise DomainError("不能同时按已过期和即将到期筛选")
         if project_id:
             rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
         else:
@@ -271,6 +275,9 @@ class Store:
         if overdue:
             today = datetime.now(timezone.utc).date().isoformat()
             tasks = [task for task in tasks if _is_overdue(task, today)]
+        if soon_days is not None:
+            today = datetime.now(timezone.utc).date().isoformat()
+            tasks = [task for task in tasks if _is_due_soon(task, today, soon_days)]
         tasks.sort(key=_priority_key)
         return tasks
 
@@ -996,10 +1003,30 @@ def _normalize_due_date(value: str | None) -> str | None:
     return text
 
 
+def _normalize_due_within(value) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise DomainError("即将到期的天数必须是 0 到 30 的整数")
+    if value < 0 or value > 30:
+        raise DomainError("即将到期的天数必须是 0 到 30 的整数")
+    return value
+
+
 def _is_overdue(task: dict, today: str) -> bool:
     """截止日期早于今天（UTC）且尚未验收。当天到期不算过期，没有日期的任务也不算。"""
     due = task.get("due_date") or ""
     return bool(due) and due < today and task.get("status") != "accepted"
+
+
+def _is_due_soon(task: dict, today: str, days: int) -> bool:
+    """截止日期落在今天到今天加 N 天（UTC），且尚未验收。已过期和没有日期的任务不算。"""
+    due = task.get("due_date") or ""
+    if not due or task.get("status") == "accepted":
+        return False
+    start = datetime.strptime(today, "%Y-%m-%d").date()
+    end = (start + timedelta(days=days)).isoformat()
+    return today <= due <= end
 
 
 def _priority_key(task: dict) -> tuple:

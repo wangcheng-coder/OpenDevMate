@@ -1244,6 +1244,68 @@ def test_api_task_dependencies_reject_cycle(tmp_path: Path):
     assert missing.status_code == 400
 
 
+def test_due_soon_filter_skips_overdue_accepted_and_deleted_tasks():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    today = datetime.now(timezone.utc).date()
+    past = (today - timedelta(days=1)).isoformat()
+    soon_low = store.create_task(project["id"], "低且将到", "补文档", priority="low", due_date=(today + timedelta(days=2)).isoformat())
+    soon_high = store.create_task(project["id"], "高且今天", "先处理", priority="high", due_date=today.isoformat())
+    store.create_task(project["id"], "太远", "以后做", due_date=(today + timedelta(days=3)).isoformat())
+    store.create_task(project["id"], "已经过期", "不算即将到期", due_date=past)
+    store.create_task(project["id"], "没有日期", "不参与")
+    done = store.create_task(project["id"], "已经验收", "今天但已完成", priority="high", due_date=today.isoformat())
+    store.transition(done["id"], "ready")
+    store.transition(done["id"], "running")
+    store.transition(done["id"], "review")
+    store.add_review(done["id"], "完成", "low", True)
+    gone = store.create_task(project["id"], "删掉的今天", "", priority="high", due_date=today.isoformat())
+    store.delete_task(gone["id"])
+    soon = store.list_tasks(project["id"], due_within=2)
+    assert [task["id"] for task in soon] == [soon_high["id"], soon_low["id"]]
+    today_only = store.list_tasks(project["id"], due_within=0)
+    assert [task["id"] for task in today_only] == [soon_high["id"]]
+    narrowed = store.list_tasks(project["id"], status="draft", keyword="补文档", due_within=2)
+    assert [task["id"] for task in narrowed] == [soon_low["id"]]
+    overdue = store.list_tasks(project["id"], overdue=True)
+    assert [task["title"] for task in overdue] == ["已经过期"]
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], overdue=True, due_within=1)
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], due_within=-1)
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], due_within=31)
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], due_within=True)
+    assert store.get_task(soon_high["id"])["status"] == "draft"
+
+
+def test_api_due_soon_filter_rejects_combined_overdue(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    today = datetime.now(timezone.utc).date().isoformat()
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "今天", "priority": "low", "due_date": today},
+    )
+    listed = client.get(f"/api/projects/{created['id']}/tasks", params={"due_within": 0})
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["今天"]
+    assert listed.json()[0]["status"] == "draft"
+    rejected = client.get(
+        f"/api/projects/{created['id']}/tasks",
+        params={"due_within": 1, "overdue": "true"},
+    )
+    assert rejected.status_code == 400
+    english = client.get(
+        f"/api/projects/{created['id']}/tasks",
+        params={"due_within": 1, "overdue": "true"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Cannot filter by overdue and due soon at the same time"
+
+
 def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     app = create_app(Store(":memory:"), tmp_path)
     client = TestClient(app)

@@ -160,6 +160,8 @@ EN = {
     "这个依赖已经登记": "This dependency is already recorded",
     "一个任务最多 8 个依赖": "A task can have at most 8 dependencies",
     "依赖会形成环": "Dependencies cannot form a cycle",
+    "即将到期的天数必须是 0 到 30 的整数": "Due-soon days must be an integer from 0 to 30",
+    "不能同时按已过期和即将到期筛选": "Cannot filter by overdue and due soon at the same time",
     "已删除的任务不能改状态": "A deleted task cannot change status",
     "不能同时按负责人和未分配筛选": "Cannot filter by assignee and unassigned at the same time",
     "链接地址不能为空": "A link URL cannot be empty",

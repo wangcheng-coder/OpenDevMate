@@ -117,7 +117,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.25")
+    app = FastAPI(title="OpenDevMate", version="0.1.26")
     install(app)
     mount(app)
     _mount_console(app)
@@ -184,6 +184,7 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
         assignee: str | None = None,
         include_deleted: bool = False,
         unassigned: bool = False,
+        due_within: int | None = None,
     ):
         return run(
             lambda: app.state.store.list_tasks(
@@ -195,6 +196,7 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
                 assignee=assignee,
                 include_deleted=include_deleted,
                 unassigned=unassigned,
+                due_within=due_within,
             )
         )
 
