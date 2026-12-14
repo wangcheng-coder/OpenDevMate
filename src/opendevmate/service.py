@@ -34,6 +34,7 @@ RISKS = {"info", "low", "medium", "high"}
 PRIORITIES = {"low", "medium", "high"}
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 MAX_TAGS = 8
+MAX_NOTE = 500
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
 ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
@@ -94,6 +95,10 @@ class Store:
             );
             CREATE TABLE IF NOT EXISTS contracts (
               task_id TEXT PRIMARY KEY, acceptance_json TEXT NOT NULL, touches_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_notes (
+              id TEXT PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
+              body TEXT NOT NULL, created_at TEXT NOT NULL
             );
             """
         )
@@ -214,6 +219,34 @@ class Store:
             tasks = [task for task in tasks if _is_overdue(task, today)]
         tasks.sort(key=_priority_key)
         return tasks
+
+    def add_note(self, task_id: str, body: str, author: str = "") -> dict:
+        """给任务记一条活动备注。任何状态都可以记，不改变任务状态。"""
+        self.get_task(task_id)
+        text = str(body or "").strip()
+        if not text:
+            raise DomainError("备注不能为空")
+        if len(text) > MAX_NOTE:
+            raise DomainError("备注最多 500 个字符")
+        author_name = _normalize_assignee(author)
+        row = {
+            "id": _id(),
+            "task_id": task_id,
+            "author": author_name,
+            "body": text,
+            "created_at": _now(),
+        }
+        self.conn.execute(
+            "INSERT INTO task_notes (id,task_id,author,body,created_at) VALUES (:id,:task_id,:author,:body,:created_at)",
+            row,
+        )
+        self.conn.commit()
+        return row
+
+    def list_notes(self, task_id: str) -> list[dict]:
+        self.get_task(task_id)
+        rows = self.conn.execute("SELECT * FROM task_notes WHERE task_id=? ORDER BY created_at", (task_id,))
+        return [dict(row) for row in rows]
 
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()

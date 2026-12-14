@@ -74,6 +74,11 @@ class ReviewIn(BaseModel):
     accepted: bool = False
 
 
+class NoteIn(BaseModel):
+    body: str
+    author: str = ""
+
+
 class KnowledgeIn(BaseModel):
     kind: str
     title: str
@@ -92,7 +97,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.14")
+    app = FastAPI(title="OpenDevMate", version="0.1.15")
     install(app)
     mount(app)
     _mount_console(app)
@@ -158,6 +163,14 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
                 project_id, status=status, keyword=q, overdue=overdue, tag=tag, assignee=assignee
             )
         )
+
+    @app.post("/api/tasks/{task_id}/notes")
+    def add_note(task_id: str, body: NoteIn):
+        return run(lambda: app.state.store.add_note(task_id, body.body, body.author))
+
+    @app.get("/api/tasks/{task_id}/notes")
+    def list_notes(task_id: str):
+        return run(lambda: app.state.store.list_notes(task_id))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):

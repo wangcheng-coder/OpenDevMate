@@ -142,6 +142,8 @@ EN = {
     "标签只能是 1 到 32 个字母、数字、下划线或连字符": "A tag must be 1 to 32 letters, digits, underscores, or hyphens",
     "一个任务最多 8 个标签": "A task can have at most 8 tags",
     "负责人只能是 1 到 64 个字母、数字、下划线、点或连字符": "Assignee must be 1 to 64 letters, digits, underscores, dots, or hyphens",
+    "备注不能为空": "A note cannot be empty",
+    "备注最多 500 个字符": "A note can be at most 500 characters",
 }
 
 PATTERNS = [

@@ -482,3 +482,52 @@ def test_api_task_assignee_filter_and_reject_invalid(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Assignee must be 1 to 64 letters, digits, underscores, dots, or hyphens"
+
+
+def test_task_notes_keep_order_and_do_not_change_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    task = store.create_task(project["id"], "补扫描", "统计语言")
+    first = store.add_note(task["id"], "  先记下接口还没定  ", " WangCheng ")
+    second = store.add_note(task["id"], "补了一条验收说明")
+    assert first["author"] == "WangCheng"
+    assert first["body"] == "先记下接口还没定"
+    assert second["author"] == ""
+    assert store.get_task(task["id"])["status"] == "draft"
+    notes = store.list_notes(task["id"])
+    assert [item["id"] for item in notes] == [first["id"], second["id"]]
+    with pytest.raises(DomainError):
+        store.add_note(task["id"], "   ")
+    with pytest.raises(DomainError):
+        store.add_note(task["id"], "字" * 501)
+    with pytest.raises(DomainError):
+        store.add_note(task["id"], "有内容", "bad name")
+    with pytest.raises(DomainError):
+        store.add_note("missing", "有内容")
+    with pytest.raises(DomainError):
+        store.list_notes("missing")
+    assert len(store.add_note(task["id"], "字" * 500)["body"]) == 500
+
+
+def test_api_task_notes_reject_empty_body(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    task = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "第一项"}).json()
+    saved = client.post(f"/api/tasks/{task['id']}/notes", json={"body": " 先记一笔 ", "author": "li.si"})
+    assert saved.status_code == 200
+    assert saved.json()["body"] == "先记一笔"
+    assert saved.json()["author"] == "li.si"
+    listed = client.get(f"/api/tasks/{task['id']}/notes")
+    assert listed.status_code == 200
+    assert [item["body"] for item in listed.json()] == ["先记一笔"]
+    rejected = client.post(f"/api/tasks/{task['id']}/notes", json={"body": "  "})
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/tasks/{task['id']}/notes",
+        json={"body": "  "},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "A note cannot be empty"
+    missing = client.get("/api/tasks/missing/notes")
+    assert missing.status_code == 400
