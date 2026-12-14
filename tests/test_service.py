@@ -1137,6 +1137,113 @@ def test_api_restore_rejects_task_that_is_not_deleted(tmp_path: Path):
     assert missing.status_code == 400
 
 
+def test_task_dependencies_reject_cycles_and_keep_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    other = store.create_project("别的", "另一个项目")
+    first = store.create_task(project["id"], "甲", "", priority="high")
+    second = store.create_task(project["id"], "乙", "")
+    third = store.create_task(project["id"], "丙", "")
+    foreign = store.create_task(other["id"], "外", "")
+    saved = store.add_dependency(first["id"], f" {second['id']} ")
+    assert saved["depends_on"] == second["id"]
+    assert store.get_task(first["id"])["status"] == "draft"
+    store.add_dependency(second["id"], third["id"])
+    assert [item["depends_on"] for item in store.list_dependencies(first["id"])] == [second["id"]]
+    with pytest.raises(DomainError):
+        store.add_dependency(third["id"], first["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], second["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], first["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], "  ")
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], foreign["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], "missing")
+    gone = store.create_task(project["id"], "删", "")
+    store.delete_task(gone["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], gone["id"])
+    with pytest.raises(DomainError):
+        store.add_dependency(gone["id"], first["id"])
+    assert store.get_task(first["id"])["status"] == "draft"
+    assert [item["depends_on"] for item in store.list_dependencies(second["id"])] == [third["id"]]
+    for index in range(7):
+        extra = store.create_task(project["id"], f"补{index}", "")
+        store.add_dependency(first["id"], extra["id"])
+    assert len(store.list_dependencies(first["id"])) == 8
+    overflow = store.create_task(project["id"], "第九", "")
+    with pytest.raises(DomainError):
+        store.add_dependency(first["id"], overflow["id"])
+    assert store.get_task(first["id"])["status"] == "draft"
+
+
+def test_legacy_database_can_store_dependencies(tmp_path: Path):
+    legacy = tmp_path / "legacy-deps.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
+          estimate_hours REAL, deleted_at TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "ready", "2020-01-01T00:00:00+00:00", "low"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t2", "p1", None, "前置", "", "draft", "2020-01-02T00:00:00+00:00", "high"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    saved = upgraded.add_dependency("t1", "t2")
+    assert saved["depends_on"] == "t2"
+    assert upgraded.get_task("t1")["status"] == "ready"
+    assert [item["depends_on"] for item in upgraded.list_dependencies("t1")] == ["t2"]
+
+
+def test_api_task_dependencies_reject_cycle(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    first = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "甲"}).json()
+    second = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "乙"}).json()
+    saved = client.post(f"/api/tasks/{first['id']}/dependencies", json={"depends_on": second["id"]})
+    assert saved.status_code == 200
+    assert saved.json()["depends_on"] == second["id"]
+    listed = client.get(f"/api/tasks/{first['id']}/dependencies")
+    assert [item["depends_on"] for item in listed.json()] == [second["id"]]
+    assert client.get(f"/api/projects/{created['id']}/tasks").json()[0]["status"] == "draft"
+    rejected = client.post(f"/api/tasks/{second['id']}/dependencies", json={"depends_on": first["id"]})
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/tasks/{second['id']}/dependencies",
+        json={"depends_on": first["id"]},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Dependencies cannot form a cycle"
+    missing = client.get("/api/tasks/missing/dependencies")
+    assert missing.status_code == 400
+
+
 def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     app = create_app(Store(":memory:"), tmp_path)
     client = TestClient(app)

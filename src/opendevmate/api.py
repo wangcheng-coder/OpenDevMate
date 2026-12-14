@@ -95,6 +95,10 @@ class LinkIn(BaseModel):
     title: str = ""
 
 
+class DependencyIn(BaseModel):
+    depends_on: str
+
+
 class KnowledgeIn(BaseModel):
     kind: str
     title: str
@@ -113,7 +117,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.24")
+    app = FastAPI(title="OpenDevMate", version="0.1.25")
     install(app)
     mount(app)
     _mount_console(app)
@@ -221,6 +225,14 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.post("/api/tasks/{task_id}/restore")
     def restore_task(task_id: str):
         return run(lambda: app.state.store.restore_task(task_id))
+
+    @app.post("/api/tasks/{task_id}/dependencies")
+    def add_dependency(task_id: str, body: DependencyIn):
+        return run(lambda: app.state.store.add_dependency(task_id, body.depends_on))
+
+    @app.get("/api/tasks/{task_id}/dependencies")
+    def list_dependencies(task_id: str):
+        return run(lambda: app.state.store.list_dependencies(task_id))
 
     @app.post("/api/tasks/{task_id}/links")
     def add_link(task_id: str, body: LinkIn):

@@ -39,6 +39,7 @@ MAX_WATCHERS = 8
 MAX_LINKS = 8
 MAX_LINK_TITLE = 80
 MAX_BULK = 20
+MAX_DEPENDENCIES = 8
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
 ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
@@ -112,6 +113,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS task_links (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
               url TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_dependencies (
+              id TEXT PRIMARY KEY, task_id TEXT NOT NULL, depends_on TEXT NOT NULL,
+              created_at TEXT NOT NULL
             );
             """
         )
@@ -400,6 +405,66 @@ class Store:
         self.conn.execute("UPDATE tasks SET deleted_at=NULL WHERE id=?", (task_id,))
         self.conn.commit()
         return self.get_task(task_id)
+
+    def add_dependency(self, task_id: str, depends_on: str) -> dict:
+        """登记一个前置任务编号。不改变任务状态。"""
+        task = self.get_task(task_id)
+        if task.get("deleted_at"):
+            raise DomainError("已删除的任务不能登记依赖")
+        other_id = str(depends_on or "").strip()
+        if not other_id:
+            raise DomainError("依赖的任务编号不能为空")
+        if other_id == task_id:
+            raise DomainError("任务不能依赖自己")
+        other = self.get_task(other_id)
+        if other.get("deleted_at"):
+            raise DomainError("不能依赖已删除的任务")
+        if other["project_id"] != task["project_id"]:
+            raise DomainError("依赖必须属于同一个项目")
+        current = self.list_dependencies(task_id)
+        if any(item["depends_on"] == other_id for item in current):
+            raise DomainError("这个依赖已经登记")
+        if len(current) >= MAX_DEPENDENCIES:
+            raise DomainError("一个任务最多 8 个依赖")
+        if self._dependency_reaches(other_id, task_id):
+            raise DomainError("依赖会形成环")
+        row = {
+            "id": _id(),
+            "task_id": task_id,
+            "depends_on": other_id,
+            "created_at": _now(),
+        }
+        self.conn.execute(
+            "INSERT INTO task_dependencies (id,task_id,depends_on,created_at) VALUES (:id,:task_id,:depends_on,:created_at)",
+            row,
+        )
+        self.conn.commit()
+        return row
+
+    def list_dependencies(self, task_id: str) -> list[dict]:
+        self.get_task(task_id)
+        rows = self.conn.execute(
+            "SELECT id, task_id, depends_on, created_at FROM task_dependencies WHERE task_id=? ORDER BY created_at",
+            (task_id,),
+        )
+        return [dict(row) for row in rows]
+
+    def _dependency_reaches(self, start_id: str, target_id: str) -> bool:
+        seen = set()
+        stack = [start_id]
+        while stack:
+            current = stack.pop()
+            if current == target_id:
+                return True
+            if current in seen:
+                continue
+            seen.add(current)
+            rows = self.conn.execute(
+                "SELECT depends_on FROM task_dependencies WHERE task_id=?",
+                (current,),
+            )
+            stack.extend(row[0] for row in rows)
+        return False
 
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
