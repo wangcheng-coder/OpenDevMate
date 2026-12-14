@@ -80,6 +80,10 @@ class NoteIn(BaseModel):
     author: str = ""
 
 
+class WatcherIn(BaseModel):
+    name: str
+
+
 class KnowledgeIn(BaseModel):
     kind: str
     title: str
@@ -98,7 +102,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.16")
+    app = FastAPI(title="OpenDevMate", version="0.1.17")
     install(app)
     mount(app)
     _mount_console(app)
@@ -173,6 +177,14 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.get("/api/tasks/{task_id}/notes")
     def list_notes(task_id: str):
         return run(lambda: app.state.store.list_notes(task_id))
+
+    @app.post("/api/tasks/{task_id}/watchers")
+    def add_watcher(task_id: str, body: WatcherIn):
+        return run(lambda: app.state.store.add_watcher(task_id, body.name))
+
+    @app.get("/api/tasks/{task_id}/watchers")
+    def list_watchers(task_id: str):
+        return run(lambda: app.state.store.list_watchers(task_id))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):

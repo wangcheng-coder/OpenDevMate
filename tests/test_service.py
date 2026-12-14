@@ -615,3 +615,96 @@ def test_api_estimate_hours_and_reject_invalid(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Estimate hours must be a number greater than 0 and at most 200"
+
+
+def test_watchers_keep_first_spelling_and_do_not_change_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    task = store.create_task(project["id"], "第一项", "说明", priority="high")
+    store.transition(task["id"], "ready")
+    first = store.add_watcher(task["id"], " WangCheng ")
+    second = store.add_watcher(task["id"], "li.si")
+    assert first["name"] == "WangCheng"
+    assert second["name"] == "li.si"
+    assert store.get_task(task["id"])["status"] == "ready"
+    assert [item["name"] for item in store.list_watchers(task["id"])] == ["WangCheng", "li.si"]
+    with pytest.raises(DomainError):
+        store.add_watcher(task["id"], "  ")
+    with pytest.raises(DomainError):
+        store.add_watcher(task["id"], "bad name")
+    with pytest.raises(DomainError):
+        store.add_watcher(task["id"], "a" * 65)
+    with pytest.raises(DomainError):
+        store.add_watcher(task["id"], "wangcheng")
+    for index in range(6):
+        store.add_watcher(task["id"], f"user{index}")
+    assert len(store.list_watchers(task["id"])) == 8
+    with pytest.raises(DomainError):
+        store.add_watcher(task["id"], "ninth")
+    with pytest.raises(DomainError):
+        store.add_watcher("missing", "WangCheng")
+    with pytest.raises(DomainError):
+        store.list_watchers("missing")
+
+
+def test_legacy_database_can_store_watchers(tmp_path: Path):
+    legacy = tmp_path / "legacy-watchers.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
+          estimate_hours REAL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,assignee,estimate_hours) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00", "low", "", None),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    saved = upgraded.add_watcher("t1", "WangCheng")
+    assert saved["name"] == "WangCheng"
+    assert upgraded.get_task("t1")["status"] == "draft"
+    assert [item["name"] for item in upgraded.list_watchers("t1")] == ["WangCheng"]
+
+
+def test_api_task_watchers_reject_empty_name(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    task = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "第一项"}).json()
+    saved = client.post(f"/api/tasks/{task['id']}/watchers", json={"name": " WangCheng "})
+    assert saved.status_code == 200
+    assert saved.json()["name"] == "WangCheng"
+    listed = client.get(f"/api/tasks/{task['id']}/watchers")
+    assert listed.status_code == 200
+    assert [item["name"] for item in listed.json()] == ["WangCheng"]
+    again = client.get(f"/api/projects/{created['id']}/tasks")
+    assert again.json()[0]["status"] == "draft"
+    rejected = client.post(f"/api/tasks/{task['id']}/watchers", json={"name": "  "})
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/tasks/{task['id']}/watchers",
+        json={"name": "  "},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "A watcher cannot be empty"
+    duplicate = client.post(f"/api/tasks/{task['id']}/watchers", json={"name": "wangcheng"})
+    assert duplicate.status_code == 400
+    missing = client.get("/api/tasks/missing/watchers")
+    assert missing.status_code == 400

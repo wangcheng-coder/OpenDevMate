@@ -35,6 +35,7 @@ PRIORITIES = {"low", "medium", "high"}
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 MAX_TAGS = 8
 MAX_NOTE = 500
+MAX_WATCHERS = 8
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
 ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
@@ -100,6 +101,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS task_notes (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL DEFAULT '',
               body TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_watchers (
+              id TEXT PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL,
+              created_at TEXT NOT NULL
             );
             """
         )
@@ -253,6 +258,36 @@ class Store:
     def list_notes(self, task_id: str) -> list[dict]:
         self.get_task(task_id)
         rows = self.conn.execute("SELECT * FROM task_notes WHERE task_id=? ORDER BY created_at", (task_id,))
+        return [dict(row) for row in rows]
+
+    def add_watcher(self, task_id: str, name: str) -> dict:
+        """给任务登记一个关注人。任何状态都可以记，不改变任务状态。"""
+        self.get_task(task_id)
+        watcher = _normalize_watcher(name)
+        current = self.list_watchers(task_id)
+        if any(item["name"].casefold() == watcher.casefold() for item in current):
+            raise DomainError("这个人已经在关注")
+        if len(current) >= MAX_WATCHERS:
+            raise DomainError("一个任务最多 8 个关注人")
+        row = {
+            "id": _id(),
+            "task_id": task_id,
+            "name": watcher,
+            "created_at": _now(),
+        }
+        self.conn.execute(
+            "INSERT INTO task_watchers (id,task_id,name,created_at) VALUES (:id,:task_id,:name,:created_at)",
+            row,
+        )
+        self.conn.commit()
+        return row
+
+    def list_watchers(self, task_id: str) -> list[dict]:
+        self.get_task(task_id)
+        rows = self.conn.execute(
+            "SELECT id, task_id, name, created_at FROM task_watchers WHERE task_id=? ORDER BY created_at",
+            (task_id,),
+        )
         return [dict(row) for row in rows]
 
     def get_task(self, task_id: str) -> dict:
@@ -668,6 +703,16 @@ def _normalize_estimate(value) -> float | None:
     if abs(number * 100 - scaled) > 1e-6:
         raise DomainError("预计工时最多两位小数")
     return scaled / 100
+
+
+def _normalize_watcher(value: str | None) -> str:
+    """关注人不能为空，格式和负责人相同。"""
+    text = str(value or "").strip()
+    if not text:
+        raise DomainError("关注人不能为空")
+    if ASSIGNEE_RE.fullmatch(text) is None:
+        raise DomainError("关注人只能是 1 到 64 个字母、数字、下划线、点或连字符")
+    return text
 
 
 def _normalize_assignee(value: str | None) -> str:

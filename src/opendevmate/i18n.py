@@ -146,6 +146,10 @@ EN = {
     "备注最多 500 个字符": "A note can be at most 500 characters",
     "预计工时必须是大于 0、不超过 200 的数字": "Estimate hours must be a number greater than 0 and at most 200",
     "预计工时最多两位小数": "Estimate hours can have at most 2 decimal places",
+    "关注人不能为空": "A watcher cannot be empty",
+    "关注人只能是 1 到 64 个字母、数字、下划线、点或连字符": "A watcher must be 1 to 64 letters, digits, underscores, dots, or hyphens",
+    "这个人已经在关注": "This person is already watching",
+    "一个任务最多 8 个关注人": "A task can have at most 8 watchers",
 }
 
 PATTERNS = [
