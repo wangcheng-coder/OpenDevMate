@@ -708,3 +708,90 @@ def test_api_task_watchers_reject_empty_name(tmp_path: Path):
     assert duplicate.status_code == 400
     missing = client.get("/api/tasks/missing/watchers")
     assert missing.status_code == 400
+
+
+def test_soft_delete_hides_task_without_changing_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    task = store.create_task(project["id"], "待删", "还在草稿", priority="high")
+    other = store.create_task(project["id"], "留下", "另一项")
+    deleted = store.delete_task(task["id"])
+    assert deleted["status"] == "draft"
+    assert deleted["deleted_at"]
+    assert store.get_task(task["id"])["status"] == "draft"
+    assert [item["id"] for item in store.list_tasks(project["id"])] == [other["id"]]
+    assert [item["id"] for item in store.list_tasks(project["id"], keyword="待删")] == []
+    visible = store.list_tasks(project["id"], include_deleted=True)
+    assert [item["id"] for item in visible] == [task["id"], other["id"]]
+    board = store.dashboard()
+    assert board["task_count"] == 1
+    assert board["tasks_by_status"]["draft"] == 1
+    with pytest.raises(DomainError):
+        store.delete_task(task["id"])
+    with pytest.raises(DomainError):
+        store.transition(task["id"], "ready")
+    assert store.get_task(task["id"])["status"] == "draft"
+    with pytest.raises(DomainError):
+        store.delete_task("missing")
+
+
+def test_legacy_tasks_are_not_deleted(tmp_path: Path):
+    legacy = tmp_path / "legacy-delete.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
+          estimate_hours REAL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "ready", "2020-01-01T00:00:00+00:00", "high"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["deleted_at"] is None
+    assert [item["id"] for item in upgraded.list_tasks("p1")] == ["t1"]
+    deleted = upgraded.delete_task("t1")
+    assert deleted["status"] == "ready"
+    assert deleted["deleted_at"]
+    assert upgraded.list_tasks("p1") == []
+
+
+def test_api_soft_delete_rejects_second_delete(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    task = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "待删", "priority": "low"}).json()
+    saved = client.post(f"/api/tasks/{task['id']}/delete")
+    assert saved.status_code == 200
+    assert saved.json()["status"] == "draft"
+    assert saved.json()["deleted_at"]
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert listed.json() == []
+    included = client.get(f"/api/projects/{created['id']}/tasks", params={"include_deleted": "true"})
+    assert included.json()[0]["id"] == task["id"]
+    again = client.post(f"/api/tasks/{task['id']}/delete")
+    assert again.status_code == 400
+    english = client.post(
+        f"/api/tasks/{task['id']}/delete",
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "The task is already deleted"
+    missing = client.post("/api/tasks/missing/delete")
+    assert missing.status_code == 400

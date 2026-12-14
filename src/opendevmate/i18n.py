@@ -150,6 +150,8 @@ EN = {
     "关注人只能是 1 到 64 个字母、数字、下划线、点或连字符": "A watcher must be 1 to 64 letters, digits, underscores, dots, or hyphens",
     "这个人已经在关注": "This person is already watching",
     "一个任务最多 8 个关注人": "A task can have at most 8 watchers",
+    "任务已经删除": "The task is already deleted",
+    "已删除的任务不能改状态": "A deleted task cannot change status",
 }
 
 PATTERNS = [

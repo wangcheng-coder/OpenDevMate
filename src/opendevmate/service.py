@@ -68,7 +68,7 @@ class Store:
               created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
               priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
               tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
-              estimate_hours REAL
+              estimate_hours REAL, deleted_at TEXT
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -126,6 +126,9 @@ class Store:
             self.conn.commit()
         if "estimate_hours" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_hours REAL")
+            self.conn.commit()
+        if "deleted_at" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN deleted_at TEXT")
             self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
@@ -205,8 +208,9 @@ class Store:
         overdue: bool = False,
         tag: str | None = None,
         assignee: str | None = None,
+        include_deleted: bool = False,
     ) -> list[dict]:
-        """按状态、关键字、是否过期、标签和负责人筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
+        """按状态、关键字、是否过期、标签和负责人筛选，再按优先级从高到低排列。同一优先级按创建时间。默认不列出已软删除的任务。"""
         status_name = (status or "").strip()
         if status_name and status_name not in TRANSITIONS:
             raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
@@ -218,6 +222,8 @@ class Store:
         else:
             rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at")
         tasks = [_present_task(row) for row in rows]
+        if not include_deleted:
+            tasks = [task for task in tasks if not task.get("deleted_at")]
         if status_name:
             tasks = [task for task in tasks if task["status"] == status_name]
         if needle:
@@ -290,6 +296,15 @@ class Store:
         )
         return [dict(row) for row in rows]
 
+    def delete_task(self, task_id: str) -> dict:
+        """软删除任务。只写入删除时间，不改变任务状态。"""
+        task = self.get_task(task_id)
+        if task.get("deleted_at"):
+            raise DomainError("任务已经删除")
+        self.conn.execute("UPDATE tasks SET deleted_at=? WHERE id=?", (_now(), task_id))
+        self.conn.commit()
+        return self.get_task(task_id)
+
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
@@ -298,6 +313,8 @@ class Store:
 
     def transition(self, task_id: str, status: str, reason: str = "") -> dict:
         task = self.get_task(task_id)
+        if task.get("deleted_at"):
+            raise DomainError("已删除的任务不能改状态")
         if status not in TRANSITIONS.get(task["status"], set()):
             raise DomainError(f"不能从 {task['status']} 改为 {status}")
         if status == "running":

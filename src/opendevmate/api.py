@@ -102,7 +102,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.17")
+    app = FastAPI(title="OpenDevMate", version="0.1.18")
     install(app)
     mount(app)
     _mount_console(app)
@@ -163,10 +163,17 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
         overdue: bool = False,
         tag: str | None = None,
         assignee: str | None = None,
+        include_deleted: bool = False,
     ):
         return run(
             lambda: app.state.store.list_tasks(
-                project_id, status=status, keyword=q, overdue=overdue, tag=tag, assignee=assignee
+                project_id,
+                status=status,
+                keyword=q,
+                overdue=overdue,
+                tag=tag,
+                assignee=assignee,
+                include_deleted=include_deleted,
             )
         )
 
@@ -185,6 +192,10 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.get("/api/tasks/{task_id}/watchers")
     def list_watchers(task_id: str):
         return run(lambda: app.state.store.list_watchers(task_id))
+
+    @app.post("/api/tasks/{task_id}/delete")
+    def delete_task(task_id: str):
+        return run(lambda: app.state.store.delete_task(task_id))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):
