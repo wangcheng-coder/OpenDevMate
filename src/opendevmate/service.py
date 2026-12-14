@@ -35,6 +35,7 @@ PRIORITIES = {"low", "medium", "high"}
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 MAX_TAGS = 8
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
+ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
 
 class DomainError(ValueError):
@@ -64,7 +65,7 @@ class Store:
               title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
               created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
               priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
-              tags_json TEXT NOT NULL DEFAULT '[]'
+              tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -109,6 +110,9 @@ class Store:
         if "tags_json" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
             self.conn.commit()
+        if "assignee" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")
+            self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
         name = name.strip()
@@ -140,6 +144,7 @@ class Store:
         priority: str = "medium",
         due_date: str | None = None,
         tags: list[str] | None = None,
+        assignee: str | None = None,
     ) -> dict:
         self.get_project(project_id)
         title = title.strip()
@@ -150,6 +155,7 @@ class Store:
             raise DomainError("优先级必须是 low、medium 或 high")
         due = _normalize_due_date(due_date)
         cleaned_tags = _normalize_tags(tags)
+        assignee_name = _normalize_assignee(assignee)
         if parent_id:
             parent = self.get_task(parent_id)
             if parent["project_id"] != project_id:
@@ -165,9 +171,10 @@ class Store:
             "priority": priority_name,
             "due_date": due,
             "tags_json": json.dumps(cleaned_tags, ensure_ascii=False),
+            "assignee": assignee_name,
         }
         self.conn.execute(
-            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date,tags_json) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date,:tags_json)",
+            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date,tags_json,assignee) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date,:tags_json,:assignee)",
             row,
         )
         self.conn.commit()
@@ -180,13 +187,15 @@ class Store:
         keyword: str | None = None,
         overdue: bool = False,
         tag: str | None = None,
+        assignee: str | None = None,
     ) -> list[dict]:
-        """按状态、关键字、是否过期和标签筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
+        """按状态、关键字、是否过期、标签和负责人筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
         status_name = (status or "").strip()
         if status_name and status_name not in TRANSITIONS:
             raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
         needle = (keyword or "").strip().casefold()
         wanted_tag = _normalize_tag_filter(tag)
+        wanted_assignee = _normalize_assignee_filter(assignee)
         if project_id:
             rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
         else:
@@ -198,6 +207,8 @@ class Store:
             tasks = [task for task in tasks if _task_matches(task, needle)]
         if wanted_tag:
             tasks = [task for task in tasks if wanted_tag in task["tags"]]
+        if wanted_assignee:
+            tasks = [task for task in tasks if (task.get("assignee") or "").casefold() == wanted_assignee]
         if overdue:
             today = datetime.now(timezone.utc).date().isoformat()
             tasks = [task for task in tasks if _is_overdue(task, today)]
@@ -583,6 +594,25 @@ def _normalize_tags(value) -> list[str]:
     return cleaned
 
 
+def _normalize_assignee(value: str | None) -> str:
+    """空白表示还没有负责人。其余只保留去掉首尾空白后的原文。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if ASSIGNEE_RE.fullmatch(text) is None:
+        raise DomainError("负责人只能是 1 到 64 个字母、数字、下划线、点或连字符")
+    return text
+
+
+def _normalize_assignee_filter(value: str | None) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if ASSIGNEE_RE.fullmatch(text) is None:
+        raise DomainError("负责人只能是 1 到 64 个字母、数字、下划线、点或连字符")
+    return text.casefold()
+
+
 def _normalize_tag_filter(value: str | None) -> str | None:
     text = str(value or "").strip().casefold()
     if not text:
@@ -623,6 +653,7 @@ def _task_matches(task: dict, needle: str) -> bool:
             task.get("description") or "",
             task.get("block_reason") or "",
             " ".join(task.get("tags") or []),
+            task.get("assignee") or "",
         ]
     )
     return needle in haystack.casefold()

@@ -393,3 +393,92 @@ def test_api_task_tags_filter_and_reject_invalid(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "A tag must be 1 to 32 letters, digits, underscores, or hyphens"
+
+
+def test_task_assignee_filter_is_case_insensitive_and_keeps_priority_order():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    low = store.create_task(project["id"], "低", "后做", priority="low", assignee=" WangCheng ")
+    high = store.create_task(project["id"], "高", "先做", priority="high", assignee="wangcheng")
+    other = store.create_task(project["id"], "别人", "不匹配", assignee="li.si")
+    plain = store.create_task(project["id"], "没人", "")
+    assert low["assignee"] == "WangCheng"
+    assert plain["assignee"] == ""
+    assert store.create_task(project["id"], "空白", "", assignee="  ")["assignee"] == ""
+    matched = store.list_tasks(project["id"], assignee=" wangcheng ")
+    assert [task["id"] for task in matched] == [high["id"], low["id"]]
+    narrowed = store.list_tasks(project["id"], status="draft", keyword="先做", assignee="WangCheng")
+    assert [task["id"] for task in narrowed] == [high["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], keyword="li.si")] == [other["id"]]
+    assert store.list_tasks(project["id"], assignee="   ") == store.list_tasks(project["id"])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "坏", "", assignee="bad name")
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "太长", "", assignee="a" * 65)
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], assignee="bad name")
+
+
+def test_legacy_tasks_have_no_assignee(tmp_path: Path):
+    legacy = tmp_path / "legacy-assignee.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]'
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,tags_json) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00", "high", "[]"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["assignee"] == ""
+    assert upgraded.list_tasks("p1", assignee="wangcheng") == []
+    fresh = upgraded.create_task("p1", "新的", "", assignee="WangCheng")
+    assert fresh["assignee"] == "WangCheng"
+    assert [item["id"] for item in upgraded.list_tasks("p1", assignee="wangcheng")] == [fresh["id"]]
+
+
+def test_api_task_assignee_filter_and_reject_invalid(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "低", "priority": "low", "assignee": "WangCheng"},
+    )
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "高", "priority": "high", "assignee": "wangcheng"},
+    )
+    listed = client.get(f"/api/projects/{created['id']}/tasks", params={"assignee": "wangcheng"})
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["高", "低"]
+    assert listed.json()[0]["assignee"] == "wangcheng"
+    rejected = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "assignee": "bad name"},
+    )
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "assignee": "bad name"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Assignee must be 1 to 64 letters, digits, underscores, dots, or hyphens"
