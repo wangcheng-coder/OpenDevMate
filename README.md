@@ -11,6 +11,7 @@ OpenDevMate 帮助人管理 AI Coding Agent 的工作，不替代 Agent 写代�
 - 任务列表可以按状态和关键字筛选。关键字匹配标题、说明和阻塞原因。`GET /api/projects/{id}/tasks?status=ready&q=keyword`。
 - 新建任务可以写优先级 `low`、`medium`、`high`，省略时是 `medium`。列表按优先级从高到低排列，同一优先级仍按创建时间。`POST /api/projects/{id}/tasks` 的正文可以带 `priority`。
 - 任务可以带截止日期 `due_date`，格式是 `YYYY-MM-DD`。`GET /api/projects/{id}/tasks?overdue=true` 只返回截止日期早于今天（UTC）、且尚未验收的任务。
+- 新建任务可以写标签 `tags`。每个标签是 1 到 32 个字母、数字、下划线或连字符，按小写去重，最多 8 个。`GET /api/projects/{id}/tasks?tag=bug` 只返回带这个标签的任务。关键字也会匹配标签。
 - 按项目知识生成一份可复制给 Agent 的任务说明。
 - 记录执行结果、Diff、测试数量和审查结论。高风险审查不能直接验收。
 - 扫描允许目录内的文件类型和顶层模块，拒绝目录之外的路径。

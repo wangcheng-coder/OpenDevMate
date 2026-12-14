@@ -300,3 +300,96 @@ def test_api_due_date_and_overdue_filter(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Due date must be YYYY-MM-DD"
+
+
+def test_task_tags_are_normalized_and_filter_with_priority():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    bug = store.create_task(project["id"], "修缺陷", "空指针", priority="low", tags=[" Bug ", "api", "bug"])
+    docs = store.create_task(project["id"], "补文档", "", tags=["docs", "缺陷"])
+    plain = store.create_task(project["id"], "无标签", "")
+    high = store.create_task(project["id"], "先看接口", "同样的标签", priority="high", tags=["Bug"])
+    assert bug["tags"] == ["bug", "api"]
+    assert docs["tags"] == ["docs", "缺陷"]
+    assert plain["tags"] == []
+    assert [task["id"] for task in store.list_tasks(project["id"], tag=" bug ")] == [high["id"], bug["id"]]
+    narrowed = store.list_tasks(project["id"], status="draft", keyword="空指针", tag="api")
+    assert [task["id"] for task in narrowed] == [bug["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], keyword="docs")] == [docs["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], keyword="缺陷")] == [docs["id"], bug["id"]]
+    assert store.list_tasks(project["id"], tag="   ") == store.list_tasks(project["id"])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "坏", "", tags=["bad tag"])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "空", "", tags=["bug", " "])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "多", "", tags=[f"t{index}" for index in range(9)])
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "不是列表", "", tags="bug")
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], tag="bad tag")
+    assert len(store.create_task(project["id"], "刚好八个", "", tags=[f"t{index}" for index in range(8)])["tags"]) == 8
+
+
+def test_legacy_tasks_have_no_tags(tmp_path: Path):
+    legacy = tmp_path / "legacy-tags.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00", "high"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["tags"] == []
+    assert upgraded.list_tasks("p1", tag="bug") == []
+    fresh = upgraded.create_task("p1", "新的", "", tags=["Bug"])
+    assert fresh["tags"] == ["bug"]
+    assert [item["id"] for item in upgraded.list_tasks("p1", tag="bug")] == [fresh["id"]]
+
+
+def test_api_task_tags_filter_and_reject_invalid(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "低", "priority": "low", "tags": ["bug", "Bug"]},
+    )
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "高", "priority": "high", "tags": ["api"]},
+    )
+    listed = client.get(f"/api/projects/{created['id']}/tasks", params={"tag": "bug"})
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["低"]
+    assert listed.json()[0]["tags"] == ["bug"]
+    rejected = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "tags": ["bad tag"]},
+    )
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "tags": ["bad tag"]},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "A tag must be 1 to 32 letters, digits, underscores, or hyphens"

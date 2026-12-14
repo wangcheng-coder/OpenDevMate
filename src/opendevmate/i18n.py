@@ -137,6 +137,10 @@ EN = {
     "状态必须是 draft、ready、running、review、blocked 或 accepted": "Status must be draft, ready, running, review, blocked, or accepted",
     "优先级必须是 low、medium 或 high": "Priority must be low, medium, or high",
     "截止日期必须是 YYYY-MM-DD": "Due date must be YYYY-MM-DD",
+    "标签必须是列表": "Tags must be a list",
+    "标签不能为空": "A tag cannot be empty",
+    "标签只能是 1 到 32 个字母、数字、下划线或连字符": "A tag must be 1 to 32 letters, digits, underscores, or hyphens",
+    "一个任务最多 8 个标签": "A task can have at most 8 tags",
 }
 
 PATTERNS = [

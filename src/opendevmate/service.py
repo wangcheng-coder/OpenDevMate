@@ -33,6 +33,8 @@ KNOWLEDGE_KINDS = {"spec", "decision", "constraint", "note"}
 RISKS = {"info", "low", "medium", "high"}
 PRIORITIES = {"low", "medium", "high"}
 PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
+MAX_TAGS = 8
+TAG_RE = re.compile(r"^[\w-]{1,32}$")
 
 
 class DomainError(ValueError):
@@ -61,7 +63,8 @@ class Store:
               id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
               title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
               created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
-              priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT
+              priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+              tags_json TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -103,6 +106,9 @@ class Store:
         if "due_date" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN due_date TEXT")
             self.conn.commit()
+        if "tags_json" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
+            self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
         name = name.strip()
@@ -133,6 +139,7 @@ class Store:
         parent_id: str | None = None,
         priority: str = "medium",
         due_date: str | None = None,
+        tags: list[str] | None = None,
     ) -> dict:
         self.get_project(project_id)
         title = title.strip()
@@ -142,6 +149,7 @@ class Store:
         if priority_name not in PRIORITIES:
             raise DomainError("优先级必须是 low、medium 或 high")
         due = _normalize_due_date(due_date)
+        cleaned_tags = _normalize_tags(tags)
         if parent_id:
             parent = self.get_task(parent_id)
             if parent["project_id"] != project_id:
@@ -156,13 +164,14 @@ class Store:
             "created_at": _now(),
             "priority": priority_name,
             "due_date": due,
+            "tags_json": json.dumps(cleaned_tags, ensure_ascii=False),
         }
         self.conn.execute(
-            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date)",
+            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date,tags_json) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date,:tags_json)",
             row,
         )
         self.conn.commit()
-        return row
+        return self.get_task(row["id"])
 
     def list_tasks(
         self,
@@ -170,21 +179,25 @@ class Store:
         status: str | None = None,
         keyword: str | None = None,
         overdue: bool = False,
+        tag: str | None = None,
     ) -> list[dict]:
-        """按状态、关键字和是否过期筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
+        """按状态、关键字、是否过期和标签筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
         status_name = (status or "").strip()
         if status_name and status_name not in TRANSITIONS:
             raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
         needle = (keyword or "").strip().casefold()
+        wanted_tag = _normalize_tag_filter(tag)
         if project_id:
             rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
         else:
             rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at")
-        tasks = [dict(row) for row in rows]
+        tasks = [_present_task(row) for row in rows]
         if status_name:
             tasks = [task for task in tasks if task["status"] == status_name]
         if needle:
             tasks = [task for task in tasks if _task_matches(task, needle)]
+        if wanted_tag:
+            tasks = [task for task in tasks if wanted_tag in task["tags"]]
         if overdue:
             today = datetime.now(timezone.utc).date().isoformat()
             tasks = [task for task in tasks if _is_overdue(task, today)]
@@ -195,7 +208,7 @@ class Store:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
             raise DomainError("任务不存在")
-        return dict(row)
+        return _present_task(row)
 
     def transition(self, task_id: str, status: str, reason: str = "") -> dict:
         task = self.get_task(task_id)
@@ -536,6 +549,49 @@ def build_instruction(store: Store, task: dict) -> str:
     return "\n".join(lines)
 
 
+def _present_task(row) -> dict:
+    data = dict(row)
+    raw = data.pop("tags_json", "[]")
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else list(raw or [])
+    except json.JSONDecodeError:
+        parsed = []
+    data["tags"] = [str(item) for item in parsed] if isinstance(parsed, list) else []
+    return data
+
+
+def _normalize_tags(value) -> list[str]:
+    """去掉空白、按小写去重。空列表表示没有标签。"""
+    if value is None:
+        return []
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise DomainError("标签必须是列表")
+    cleaned = []
+    seen = set()
+    for item in value:
+        text = str(item).strip().casefold()
+        if not text:
+            raise DomainError("标签不能为空")
+        if TAG_RE.fullmatch(text) is None:
+            raise DomainError("标签只能是 1 到 32 个字母、数字、下划线或连字符")
+        if text in seen:
+            continue
+        if len(cleaned) >= MAX_TAGS:
+            raise DomainError("一个任务最多 8 个标签")
+        seen.add(text)
+        cleaned.append(text)
+    return cleaned
+
+
+def _normalize_tag_filter(value: str | None) -> str | None:
+    text = str(value or "").strip().casefold()
+    if not text:
+        return None
+    if TAG_RE.fullmatch(text) is None:
+        raise DomainError("标签只能是 1 到 32 个字母、数字、下划线或连字符")
+    return text
+
+
 def _normalize_due_date(value: str | None) -> str | None:
     text = str(value or "").strip()
     if not text:
@@ -566,6 +622,7 @@ def _task_matches(task: dict, needle: str) -> bool:
             task.get("title") or "",
             task.get("description") or "",
             task.get("block_reason") or "",
+            " ".join(task.get("tags") or []),
         ]
     )
     return needle in haystack.casefold()
