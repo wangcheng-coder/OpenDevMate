@@ -8,7 +8,21 @@ document.getElementById("create").addEventListener("click", () => run(() => api(
   })
 })));
 document.getElementById("projects").addEventListener("click", () => run(() => api("/api/projects")));
-document.getElementById("tasks").addEventListener("click", () => run(() => api("/api/projects/" + encodeURIComponent(document.getElementById("project").value) + "/tasks")));
+const uiLang = document.documentElement.lang === "en" ? "en" : "zh";
+document.querySelectorAll("#task-status option").forEach((option) => {
+  const label = option.getAttribute("data-" + uiLang);
+  if (label) option.textContent = label;
+});
+document.getElementById("tasks").addEventListener("click", () => run(() => {
+  const params = new URLSearchParams();
+  const status = document.getElementById("task-status").value;
+  const keyword = document.getElementById("task-query").value.trim();
+  if (status) params.set("status", status);
+  if (keyword) params.set("q", keyword);
+  const query = params.toString();
+  const path = "/api/projects/" + encodeURIComponent(document.getElementById("project").value) + "/tasks";
+  return api(query ? path + "?" + query : path);
+}));
 document.getElementById("add-task").addEventListener("click", () => run(() => api("/api/projects/" + encodeURIComponent(document.getElementById("project").value) + "/tasks", {
   method: "POST",
   headers: {"Content-Type": "application/json"},

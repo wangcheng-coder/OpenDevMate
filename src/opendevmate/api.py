@@ -88,7 +88,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.9")
+    app = FastAPI(title="OpenDevMate", version="0.1.10")
     install(app)
     mount(app)
     _mount_console(app)
@@ -130,8 +130,8 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
         return run(lambda: app.state.store.create_task(project_id, body.title, body.description, body.parent_id))
 
     @app.get("/api/projects/{project_id}/tasks")
-    def list_tasks(project_id: str):
-        return run(lambda: app.state.store.list_tasks(project_id))
+    def list_tasks(project_id: str, status: str | None = None, q: str | None = None):
+        return run(lambda: app.state.store.list_tasks(project_id, status=status, keyword=q))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):

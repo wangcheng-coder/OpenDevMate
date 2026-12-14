@@ -91,3 +91,49 @@ def test_api_project_and_dashboard(tmp_path: Path):
     board = client.get("/api/dashboard").json()
     assert board["blocked_tasks"][0]["reason"] == "等待接口说明"
     assert "等待接口说明" in client.get("/dashboard").text
+
+
+def test_search_tasks_by_status_and_keyword():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    other = store.create_project("other", "另一个项目")
+    draft = store.create_task(project["id"], "补扫描", "统计语言")
+    ready = store.create_task(project["id"], "Fix API", "覆盖搜索")
+    store.transition(ready["id"], "ready")
+    blocked = store.create_task(project["id"], "等待说明", "还没定")
+    store.transition(blocked["id"], "blocked", "等待接口说明")
+    store.create_task(other["id"], "补扫描", "别的项目里的同名任务")
+
+    assert [task["id"] for task in store.list_tasks(project["id"], status="ready")] == [ready["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], keyword="扫描")] == [draft["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], status="blocked", keyword="接口")] == [blocked["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"], keyword="api")] == [ready["id"]]
+    assert store.list_tasks(project["id"], keyword="   ") == store.list_tasks(project["id"])
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], status="done")
+
+
+def test_api_task_search_filters_and_rejects_unknown_status(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    first = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "补扫描", "description": "统计语言"},
+    ).json()
+    second = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "写测试", "description": "覆盖筛选"},
+    ).json()
+    assert client.post(f"/api/tasks/{second['id']}/transition", json={"status": "ready"}).status_code == 200
+    found = client.get(f"/api/projects/{created['id']}/tasks", params={"status": "draft", "q": "扫描"})
+    assert found.status_code == 200
+    assert [item["id"] for item in found.json()] == [first["id"]]
+    rejected = client.get(f"/api/projects/{created['id']}/tasks", params={"status": "done"})
+    assert rejected.status_code == 400
+    english = client.get(
+        f"/api/projects/{created['id']}/tasks",
+        params={"status": "done"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Status must be draft, ready, running, review, blocked, or accepted"

@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.10
+
+- 任务列表可以按状态和关键字筛选。关键字匹配标题、说明和阻塞原因，不区分英文大小写。未知状态会被拒绝。
+
 ## 0.1.9
 
 - 镜像地址改为当前 GitHub 账号 `wangcheng-coder`。发布工作流用仓库所有者生成 `ghcr.io/${{ github.repository_owner }}/opendevmate`。

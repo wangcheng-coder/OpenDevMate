@@ -141,12 +141,22 @@ class Store:
         self.conn.commit()
         return row
 
-    def list_tasks(self, project_id: str | None = None) -> list[dict]:
+    def list_tasks(self, project_id: str | None = None, status: str | None = None, keyword: str | None = None) -> list[dict]:
+        """按状态和关键字筛选。关键字匹配标题、说明和阻塞原因，不区分英文大小写。"""
+        status_name = (status or "").strip()
+        if status_name and status_name not in TRANSITIONS:
+            raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
+        needle = (keyword or "").strip().casefold()
         if project_id:
             rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
         else:
             rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at")
-        return [dict(r) for r in rows]
+        tasks = [dict(row) for row in rows]
+        if status_name:
+            tasks = [task for task in tasks if task["status"] == status_name]
+        if needle:
+            tasks = [task for task in tasks if _task_matches(task, needle)]
+        return tasks
 
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -491,6 +501,17 @@ def build_instruction(store: Store, task: dict) -> str:
             lines.append(f"- {item}")
         lines.append("只允许改动这些路径：" + ", ".join(contract["touches"]))
     return "\n".join(lines)
+
+
+def _task_matches(task: dict, needle: str) -> bool:
+    haystack = "\n".join(
+        [
+            task.get("title") or "",
+            task.get("description") or "",
+            task.get("block_reason") or "",
+        ]
+    )
+    return needle in haystack.casefold()
 
 
 def _sensitive(path: str) -> bool:
