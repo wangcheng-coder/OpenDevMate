@@ -1087,6 +1087,56 @@ def test_api_bulk_transition_rejects_empty_list(tmp_path: Path):
     assert [item["status"] for item in listed.json()] == ["ready", "ready"]
 
 
+def test_restore_task_clears_deleted_at_without_changing_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    task = store.create_task(project["id"], "待恢复", "还在草稿", priority="high")
+    other = store.create_task(project["id"], "留下", "另一项")
+    store.delete_task(task["id"])
+    assert [item["id"] for item in store.list_tasks(project["id"])] == [other["id"]]
+    restored = store.restore_task(task["id"])
+    assert restored["status"] == "draft"
+    assert restored["deleted_at"] is None
+    assert restored["priority"] == "high"
+    assert [item["id"] for item in store.list_tasks(project["id"])] == [task["id"], other["id"]]
+    board = store.dashboard()
+    assert board["task_count"] == 2
+    assert board["tasks_by_status"]["draft"] == 2
+    with pytest.raises(DomainError):
+        store.restore_task(task["id"])
+    assert store.get_task(task["id"])["status"] == "draft"
+    with pytest.raises(DomainError):
+        store.restore_task("missing")
+    store.archive_project(project["id"])
+    store.delete_task(task["id"])
+    brought_back = store.restore_task(task["id"])
+    assert brought_back["status"] == "draft"
+    assert brought_back["deleted_at"] is None
+
+
+def test_api_restore_rejects_task_that_is_not_deleted(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    task = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "待恢复", "priority": "low"}).json()
+    early = client.post(f"/api/tasks/{task['id']}/restore")
+    assert early.status_code == 400
+    english = client.post(
+        f"/api/tasks/{task['id']}/restore",
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "The task is not deleted"
+    client.post(f"/api/tasks/{task['id']}/delete")
+    saved = client.post(f"/api/tasks/{task['id']}/restore")
+    assert saved.status_code == 200
+    assert saved.json()["status"] == "draft"
+    assert saved.json()["deleted_at"] is None
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert [item["id"] for item in listed.json()] == [task["id"]]
+    missing = client.post("/api/tasks/missing/restore")
+    assert missing.status_code == 400
+
+
 def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     app = create_app(Store(":memory:"), tmp_path)
     client = TestClient(app)

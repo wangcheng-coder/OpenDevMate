@@ -113,7 +113,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.23")
+    app = FastAPI(title="OpenDevMate", version="0.1.24")
     install(app)
     mount(app)
     _mount_console(app)
@@ -217,6 +217,10 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.post("/api/tasks/{task_id}/delete")
     def delete_task(task_id: str):
         return run(lambda: app.state.store.delete_task(task_id))
+
+    @app.post("/api/tasks/{task_id}/restore")
+    def restore_task(task_id: str):
+        return run(lambda: app.state.store.restore_task(task_id))
 
     @app.post("/api/tasks/{task_id}/links")
     def add_link(task_id: str, body: LinkIn):

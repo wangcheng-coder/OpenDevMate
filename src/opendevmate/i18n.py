@@ -151,6 +151,7 @@ EN = {
     "这个人已经在关注": "This person is already watching",
     "一个任务最多 8 个关注人": "A task can have at most 8 watchers",
     "任务已经删除": "The task is already deleted",
+    "任务还没有删除": "The task is not deleted",
     "已删除的任务不能改状态": "A deleted task cannot change status",
     "不能同时按负责人和未分配筛选": "Cannot filter by assignee and unassigned at the same time",
     "链接地址不能为空": "A link URL cannot be empty",

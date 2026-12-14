@@ -392,6 +392,15 @@ class Store:
         self.conn.commit()
         return self.get_task(task_id)
 
+    def restore_task(self, task_id: str) -> dict:
+        """恢复软删除的任务。只清掉删除时间，不改变任务状态。"""
+        task = self.get_task(task_id)
+        if not task.get("deleted_at"):
+            raise DomainError("任务还没有删除")
+        self.conn.execute("UPDATE tasks SET deleted_at=NULL WHERE id=?", (task_id,))
+        self.conn.commit()
+        return self.get_task(task_id)
+
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
