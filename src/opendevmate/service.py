@@ -209,6 +209,7 @@ class Store:
         tag: str | None = None,
         assignee: str | None = None,
         include_deleted: bool = False,
+        unassigned: bool = False,
     ) -> list[dict]:
         """按状态、关键字、是否过期、标签和负责人筛选，再按优先级从高到低排列。同一优先级按创建时间。默认不列出已软删除的任务。"""
         status_name = (status or "").strip()
@@ -217,6 +218,8 @@ class Store:
         needle = (keyword or "").strip().casefold()
         wanted_tag = _normalize_tag_filter(tag)
         wanted_assignee = _normalize_assignee_filter(assignee)
+        if unassigned and wanted_assignee:
+            raise DomainError("不能同时按负责人和未分配筛选")
         if project_id:
             rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
         else:
@@ -232,6 +235,8 @@ class Store:
             tasks = [task for task in tasks if wanted_tag in task["tags"]]
         if wanted_assignee:
             tasks = [task for task in tasks if (task.get("assignee") or "").casefold() == wanted_assignee]
+        if unassigned:
+            tasks = [task for task in tasks if not (task.get("assignee") or "")]
         if overdue:
             today = datetime.now(timezone.utc).date().isoformat()
             tasks = [task for task in tasks if _is_overdue(task, today)]

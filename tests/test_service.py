@@ -795,3 +795,45 @@ def test_api_soft_delete_rejects_second_delete(tmp_path: Path):
     assert english.json()["detail"] == "The task is already deleted"
     missing = client.post("/api/tasks/missing/delete")
     assert missing.status_code == 400
+
+
+def test_unassigned_filter_keeps_priority_and_skips_deleted_tasks():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    low = store.create_task(project["id"], "低且没人", "后做", priority="low")
+    high = store.create_task(project["id"], "高且没人", "先做", priority="high", assignee="  ")
+    owned = store.create_task(project["id"], "有人", "不匹配", assignee="WangCheng")
+    gone = store.create_task(project["id"], "删掉的空位", "", priority="high")
+    store.delete_task(gone["id"])
+    assert [task["id"] for task in store.list_tasks(project["id"], unassigned=True)] == [high["id"], low["id"]]
+    narrowed = store.list_tasks(project["id"], status="draft", keyword="先做", unassigned=True)
+    assert [task["id"] for task in narrowed] == [high["id"]]
+    assert [task["id"] for task in store.list_tasks(project["id"])] == [high["id"], owned["id"], low["id"]]
+    with pytest.raises(DomainError):
+        store.list_tasks(project["id"], assignee="WangCheng", unassigned=True)
+    assert owned["assignee"] == "WangCheng"
+
+
+def test_api_unassigned_filter_rejects_combined_assignee(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "没人", "priority": "low"})
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "有人", "priority": "high", "assignee": "wangcheng"},
+    )
+    listed = client.get(f"/api/projects/{created['id']}/tasks", params={"unassigned": "true"})
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["没人"]
+    rejected = client.get(
+        f"/api/projects/{created['id']}/tasks",
+        params={"unassigned": "true", "assignee": "wangcheng"},
+    )
+    assert rejected.status_code == 400
+    english = client.get(
+        f"/api/projects/{created['id']}/tasks",
+        params={"unassigned": "true", "assignee": "wangcheng"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Cannot filter by assignee and unassigned at the same time"
