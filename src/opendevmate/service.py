@@ -31,6 +31,8 @@ TRANSITIONS = {
 }
 KNOWLEDGE_KINDS = {"spec", "decision", "constraint", "note"}
 RISKS = {"info", "low", "medium", "high"}
+PRIORITIES = {"low", "medium", "high"}
+PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
 class DomainError(ValueError):
@@ -58,7 +60,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS tasks (
               id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
               title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
-              created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT ''
+              created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+              priority TEXT NOT NULL DEFAULT 'medium'
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -94,6 +97,9 @@ class Store:
         if "block_reason" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN block_reason TEXT NOT NULL DEFAULT ''")
             self.conn.commit()
+        if "priority" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'")
+            self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
         name = name.strip()
@@ -116,11 +122,21 @@ class Store:
             raise DomainError("项目不存在")
         return dict(row)
 
-    def create_task(self, project_id: str, title: str, description: str, parent_id: str | None = None) -> dict:
+    def create_task(
+        self,
+        project_id: str,
+        title: str,
+        description: str,
+        parent_id: str | None = None,
+        priority: str = "medium",
+    ) -> dict:
         self.get_project(project_id)
         title = title.strip()
         if not title:
             raise DomainError("任务标题不能为空")
+        priority_name = str(priority or "").strip().lower()
+        if priority_name not in PRIORITIES:
+            raise DomainError("优先级必须是 low、medium 或 high")
         if parent_id:
             parent = self.get_task(parent_id)
             if parent["project_id"] != project_id:
@@ -133,16 +149,17 @@ class Store:
             "description": description.strip(),
             "status": "draft",
             "created_at": _now(),
+            "priority": priority_name,
         }
         self.conn.execute(
-            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at)",
+            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority)",
             row,
         )
         self.conn.commit()
         return row
 
     def list_tasks(self, project_id: str | None = None, status: str | None = None, keyword: str | None = None) -> list[dict]:
-        """按状态和关键字筛选。关键字匹配标题、说明和阻塞原因，不区分英文大小写。"""
+        """按状态和关键字筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
         status_name = (status or "").strip()
         if status_name and status_name not in TRANSITIONS:
             raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
@@ -156,6 +173,7 @@ class Store:
             tasks = [task for task in tasks if task["status"] == status_name]
         if needle:
             tasks = [task for task in tasks if _task_matches(task, needle)]
+        tasks.sort(key=_priority_key)
         return tasks
 
     def get_task(self, task_id: str) -> dict:
@@ -501,6 +519,11 @@ def build_instruction(store: Store, task: dict) -> str:
             lines.append(f"- {item}")
         lines.append("只允许改动这些路径：" + ", ".join(contract["touches"]))
     return "\n".join(lines)
+
+
+def _priority_key(task: dict) -> tuple:
+    rank = PRIORITY_RANK.get(task.get("priority") or "medium", 1)
+    return (rank, task.get("created_at") or "", task.get("id") or "")
 
 
 def _task_matches(task: dict, needle: str) -> bool:

@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -137,3 +138,77 @@ def test_api_task_search_filters_and_rejects_unknown_status(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Status must be draft, ready, running, review, blocked, or accepted"
+
+
+def test_tasks_sort_by_priority_and_legacy_rows_default_medium(tmp_path: Path):
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    low = store.create_task(project["id"], "低", "后做", priority="low")
+    high = store.create_task(project["id"], "高", "先做", priority="high")
+    medium = store.create_task(project["id"], "中", "接着做")
+    again = store.create_task(project["id"], "又一个高", "同样先做", priority=" HIGH ")
+    assert [task["id"] for task in store.list_tasks(project["id"])] == [
+        high["id"],
+        again["id"],
+        medium["id"],
+        low["id"],
+    ]
+    assert again["priority"] == "high"
+    assert medium["priority"] == "medium"
+    matched = store.list_tasks(project["id"], status="draft", keyword="先做")
+    assert [task["id"] for task in matched] == [high["id"], again["id"]]
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "坏", "不行", priority="urgent")
+
+    legacy = tmp_path / "legacy.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at) VALUES (?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["priority"] == "medium"
+    fresh = upgraded.create_task("p1", "新的高优先级", "", priority="high")
+    assert [item["id"] for item in upgraded.list_tasks("p1")] == [fresh["id"], "t1"]
+
+
+def test_api_task_priority_sorts_and_rejects_unknown(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "低", "priority": "low"})
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "高", "priority": "high"})
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["高", "低"]
+    assert [item["priority"] for item in listed.json()] == ["high", "low"]
+    rejected = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "priority": "urgent"},
+    )
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "priority": "urgent"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Priority must be low, medium, or high"

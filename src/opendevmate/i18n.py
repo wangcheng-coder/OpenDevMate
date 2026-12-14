@@ -135,6 +135,7 @@ EN = {
     "执行目录必须是独立工作区，不能使用默认工作区或其外部路径": "The execution directory must be an isolated workspace",
     "未知工具": "Unknown tool",
     "状态必须是 draft、ready、running、review、blocked 或 accepted": "Status must be draft, ready, running, review, blocked, or accepted",
+    "优先级必须是 low、medium 或 high": "Priority must be low, medium, or high",
 }
 
 PATTERNS = [
