@@ -66,7 +66,8 @@ class Store:
               title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
               created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
               priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
-              tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT ''
+              tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
+              estimate_hours REAL
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -118,6 +119,9 @@ class Store:
         if "assignee" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''")
             self.conn.commit()
+        if "estimate_hours" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN estimate_hours REAL")
+            self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
         name = name.strip()
@@ -150,6 +154,7 @@ class Store:
         due_date: str | None = None,
         tags: list[str] | None = None,
         assignee: str | None = None,
+        estimate_hours: float | int | str | None = None,
     ) -> dict:
         self.get_project(project_id)
         title = title.strip()
@@ -161,6 +166,7 @@ class Store:
         due = _normalize_due_date(due_date)
         cleaned_tags = _normalize_tags(tags)
         assignee_name = _normalize_assignee(assignee)
+        hours = _normalize_estimate(estimate_hours)
         if parent_id:
             parent = self.get_task(parent_id)
             if parent["project_id"] != project_id:
@@ -177,9 +183,10 @@ class Store:
             "due_date": due,
             "tags_json": json.dumps(cleaned_tags, ensure_ascii=False),
             "assignee": assignee_name,
+            "estimate_hours": hours,
         }
         self.conn.execute(
-            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date,tags_json,assignee) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date,:tags_json,:assignee)",
+            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date,tags_json,assignee,estimate_hours) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date,:tags_json,:assignee,:estimate_hours)",
             row,
         )
         self.conn.commit()
@@ -601,6 +608,7 @@ def _present_task(row) -> dict:
     except json.JSONDecodeError:
         parsed = []
     data["tags"] = [str(item) for item in parsed] if isinstance(parsed, list) else []
+    data["estimate_hours"] = _present_estimate(data.get("estimate_hours"))
     return data
 
 
@@ -625,6 +633,41 @@ def _normalize_tags(value) -> list[str]:
         seen.add(text)
         cleaned.append(text)
     return cleaned
+
+
+def _present_estimate(value) -> int | float | None:
+    if value is None:
+        return None
+    number = float(value)
+    if number == int(number):
+        return int(number)
+    return round(number, 2)
+
+
+def _normalize_estimate(value) -> float | None:
+    """空白表示还没估。大于 0 且不超过 200，最多两位小数。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise DomainError("预计工时必须是大于 0、不超过 200 的数字")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            raise DomainError("预计工时必须是大于 0、不超过 200 的数字") from None
+    elif isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        raise DomainError("预计工时必须是大于 0、不超过 200 的数字")
+    if number <= 0 or number > 200:
+        raise DomainError("预计工时必须是大于 0、不超过 200 的数字")
+    scaled = round(number * 100)
+    if abs(number * 100 - scaled) > 1e-6:
+        raise DomainError("预计工时最多两位小数")
+    return scaled / 100
 
 
 def _normalize_assignee(value: str | None) -> str:

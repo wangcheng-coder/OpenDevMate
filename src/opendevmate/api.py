@@ -36,6 +36,7 @@ class TaskIn(BaseModel):
     due_date: str | None = None
     tags: list[str] = Field(default_factory=list)
     assignee: str = ""
+    estimate_hours: float | None = None
 
 
 class TransitionIn(BaseModel):
@@ -97,7 +98,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.15")
+    app = FastAPI(title="OpenDevMate", version="0.1.16")
     install(app)
     mount(app)
     _mount_console(app)
@@ -146,6 +147,7 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
                 body.due_date,
                 body.tags,
                 body.assignee,
+                body.estimate_hours,
             )
         )
 

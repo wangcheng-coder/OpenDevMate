@@ -531,3 +531,87 @@ def test_api_task_notes_reject_empty_body(tmp_path: Path):
     assert english.json()["detail"] == "A note cannot be empty"
     missing = client.get("/api/tasks/missing/notes")
     assert missing.status_code == 400
+
+
+def test_estimate_hours_are_rounded_to_two_decimals_and_optional():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    short = store.create_task(project["id"], "短", "", estimate_hours=" 1.50 ")
+    whole = store.create_task(project["id"], "整天", "", priority="high", estimate_hours=8)
+    blank = store.create_task(project["id"], "没估", "", estimate_hours="  ")
+    assert short["estimate_hours"] == 1.5
+    assert whole["estimate_hours"] == 8
+    assert blank["estimate_hours"] is None
+    assert [task["id"] for task in store.list_tasks(project["id"])][0] == whole["id"]
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "零", "", estimate_hours=0)
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "负", "", estimate_hours=-1)
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "太大", "", estimate_hours=200.01)
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "小数", "", estimate_hours=1.239)
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "文字", "", estimate_hours="半天")
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "布尔", "", estimate_hours=True)
+    assert store.create_task(project["id"], "边界", "", estimate_hours=200)["estimate_hours"] == 200
+
+
+def test_legacy_tasks_have_no_estimate(tmp_path: Path):
+    legacy = tmp_path / "legacy-estimate.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,assignee) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00", "low", ""),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["estimate_hours"] is None
+    fresh = upgraded.create_task("p1", "新的", "", estimate_hours=2.5)
+    assert fresh["estimate_hours"] == 2.5
+
+
+def test_api_estimate_hours_and_reject_invalid(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    saved = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "估过", "estimate_hours": 1.25},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["estimate_hours"] == 1.25
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert listed.json()[0]["estimate_hours"] == 1.25
+    rejected = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "estimate_hours": 0},
+    )
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "estimate_hours": -2},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Estimate hours must be a number greater than 0 and at most 200"

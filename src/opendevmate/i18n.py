@@ -144,6 +144,8 @@ EN = {
     "负责人只能是 1 到 64 个字母、数字、下划线、点或连字符": "Assignee must be 1 to 64 letters, digits, underscores, dots, or hyphens",
     "备注不能为空": "A note cannot be empty",
     "备注最多 500 个字符": "A note can be at most 500 characters",
+    "预计工时必须是大于 0、不超过 200 的数字": "Estimate hours must be a number greater than 0 and at most 200",
+    "预计工时最多两位小数": "Estimate hours can have at most 2 decimal places",
 }
 
 PATTERNS = [
