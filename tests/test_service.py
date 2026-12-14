@@ -837,3 +837,100 @@ def test_api_unassigned_filter_rejects_combined_assignee(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Cannot filter by assignee and unassigned at the same time"
+
+
+def test_task_links_keep_metadata_and_do_not_change_status():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    task = store.create_task(project["id"], "补文档", "附上说明", priority="high")
+    first = store.add_link(task["id"], " HTTPS://example.com/spec ", " 设计 ")
+    second = store.add_link(task["id"], "https://example.com/notes")
+    assert first["url"] == "HTTPS://example.com/spec"
+    assert first["title"] == "设计"
+    assert second["title"] == ""
+    assert store.get_task(task["id"])["status"] == "draft"
+    assert [item["url"] for item in store.list_links(task["id"])] == [
+        "HTTPS://example.com/spec",
+        "https://example.com/notes",
+    ]
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "https://example.com/SPEC")
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "  ")
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "javascript:alert(1)")
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "https://example.com/" + "a" * 500)
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "https://example.com/ok", "题" * 81)
+    with pytest.raises(DomainError):
+        store.add_link("missing", "https://example.com/missing")
+    for index in range(6):
+        store.add_link(task["id"], f"https://example.com/more-{index}")
+    assert len(store.list_links(task["id"])) == 8
+    with pytest.raises(DomainError):
+        store.add_link(task["id"], "https://example.com/ninth")
+    assert store.get_task(task["id"])["status"] == "draft"
+
+
+def test_legacy_database_can_store_links(tmp_path: Path):
+    legacy = tmp_path / "legacy-links.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT,
+          tags_json TEXT NOT NULL DEFAULT '[]', assignee TEXT NOT NULL DEFAULT '',
+          estimate_hours REAL, deleted_at TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "ready", "2020-01-01T00:00:00+00:00", "low"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    saved = upgraded.add_link("t1", "https://example.com/old", "旧链接")
+    assert saved["title"] == "旧链接"
+    assert upgraded.get_task("t1")["status"] == "ready"
+    assert [item["url"] for item in upgraded.list_links("t1")] == ["https://example.com/old"]
+
+
+def test_api_task_links_reject_empty_url(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    task = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "附链接"}).json()
+    saved = client.post(
+        f"/api/tasks/{task['id']}/links",
+        json={"url": " https://example.com/a ", "title": " 说明 "},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["url"] == "https://example.com/a"
+    assert saved.json()["title"] == "说明"
+    listed = client.get(f"/api/tasks/{task['id']}/links")
+    assert [item["title"] for item in listed.json()] == ["说明"]
+    assert client.get(f"/api/projects/{created['id']}/tasks").json()[0]["status"] == "draft"
+    rejected = client.post(f"/api/tasks/{task['id']}/links", json={"url": "  "})
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/tasks/{task['id']}/links",
+        json={"url": "ftp://example.com/a"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "A link URL must be http or https and at most 500 characters"
+    missing = client.get("/api/tasks/missing/links")
+    assert missing.status_code == 400

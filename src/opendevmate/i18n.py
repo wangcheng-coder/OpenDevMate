@@ -153,6 +153,11 @@ EN = {
     "任务已经删除": "The task is already deleted",
     "已删除的任务不能改状态": "A deleted task cannot change status",
     "不能同时按负责人和未分配筛选": "Cannot filter by assignee and unassigned at the same time",
+    "链接地址不能为空": "A link URL cannot be empty",
+    "链接地址必须是 http 或 https，且不超过 500 个字符": "A link URL must be http or https and at most 500 characters",
+    "链接标题最多 80 个字符": "A link title can be at most 80 characters",
+    "这个链接已经登记": "This link is already recorded",
+    "一个任务最多 8 个链接": "A task can have at most 8 links",
 }
 
 PATTERNS = [

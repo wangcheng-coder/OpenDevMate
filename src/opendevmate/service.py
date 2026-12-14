@@ -36,6 +36,8 @@ PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 MAX_TAGS = 8
 MAX_NOTE = 500
 MAX_WATCHERS = 8
+MAX_LINKS = 8
+MAX_LINK_TITLE = 80
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
 ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
@@ -105,6 +107,10 @@ class Store:
             CREATE TABLE IF NOT EXISTS task_watchers (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL,
               created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_links (
+              id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+              url TEXT NOT NULL, created_at TEXT NOT NULL
             );
             """
         )
@@ -297,6 +303,37 @@ class Store:
         self.get_task(task_id)
         rows = self.conn.execute(
             "SELECT id, task_id, name, created_at FROM task_watchers WHERE task_id=? ORDER BY created_at",
+            (task_id,),
+        )
+        return [dict(row) for row in rows]
+
+    def add_link(self, task_id: str, url: str, title: str = "") -> dict:
+        """登记链接或附件的地址和标题。不保存文件内容，也不改变任务状态。"""
+        self.get_task(task_id)
+        link_url, link_title = _normalize_link(url, title)
+        current = self.list_links(task_id)
+        if any(item["url"].casefold() == link_url.casefold() for item in current):
+            raise DomainError("这个链接已经登记")
+        if len(current) >= MAX_LINKS:
+            raise DomainError("一个任务最多 8 个链接")
+        row = {
+            "id": _id(),
+            "task_id": task_id,
+            "title": link_title,
+            "url": link_url,
+            "created_at": _now(),
+        }
+        self.conn.execute(
+            "INSERT INTO task_links (id,task_id,title,url,created_at) VALUES (:id,:task_id,:title,:url,:created_at)",
+            row,
+        )
+        self.conn.commit()
+        return row
+
+    def list_links(self, task_id: str) -> list[dict]:
+        self.get_task(task_id)
+        rows = self.conn.execute(
+            "SELECT id, task_id, title, url, created_at FROM task_links WHERE task_id=? ORDER BY created_at",
             (task_id,),
         )
         return [dict(row) for row in rows]
@@ -725,6 +762,19 @@ def _normalize_estimate(value) -> float | None:
     if abs(number * 100 - scaled) > 1e-6:
         raise DomainError("预计工时最多两位小数")
     return scaled / 100
+
+
+def _normalize_link(url: str | None, title: str | None) -> tuple[str, str]:
+    """只保留 http 或 https 地址和可选标题，不接收文件内容。"""
+    text = str(url or "").strip()
+    if not text:
+        raise DomainError("链接地址不能为空")
+    if len(text) > 500 or re.fullmatch(r"https?://\S+", text, flags=re.IGNORECASE) is None:
+        raise DomainError("链接地址必须是 http 或 https，且不超过 500 个字符")
+    name = str(title or "").strip()
+    if len(name) > MAX_LINK_TITLE:
+        raise DomainError("链接标题最多 80 个字符")
+    return text, name
 
 
 def _normalize_watcher(value: str | None) -> str:

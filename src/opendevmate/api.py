@@ -84,6 +84,11 @@ class WatcherIn(BaseModel):
     name: str
 
 
+class LinkIn(BaseModel):
+    url: str
+    title: str = ""
+
+
 class KnowledgeIn(BaseModel):
     kind: str
     title: str
@@ -102,7 +107,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.19")
+    app = FastAPI(title="OpenDevMate", version="0.1.20")
     install(app)
     mount(app)
     _mount_console(app)
@@ -198,6 +203,14 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.post("/api/tasks/{task_id}/delete")
     def delete_task(task_id: str):
         return run(lambda: app.state.store.delete_task(task_id))
+
+    @app.post("/api/tasks/{task_id}/links")
+    def add_link(task_id: str, body: LinkIn):
+        return run(lambda: app.state.store.add_link(task_id, body.url, body.title))
+
+    @app.get("/api/tasks/{task_id}/links")
+    def list_links(task_id: str):
+        return run(lambda: app.state.store.list_links(task_id))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):
