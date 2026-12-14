@@ -61,7 +61,7 @@ class Store:
               id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
               title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
               created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
-              priority TEXT NOT NULL DEFAULT 'medium'
+              priority TEXT NOT NULL DEFAULT 'medium', due_date TEXT
             );
             CREATE TABLE IF NOT EXISTS executions (
               id TEXT PRIMARY KEY, task_id TEXT NOT NULL, instruction TEXT NOT NULL,
@@ -100,6 +100,9 @@ class Store:
         if "priority" not in columns:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'")
             self.conn.commit()
+        if "due_date" not in columns:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN due_date TEXT")
+            self.conn.commit()
 
     def create_project(self, name: str, description: str, repo_url: str = "") -> dict:
         name = name.strip()
@@ -129,6 +132,7 @@ class Store:
         description: str,
         parent_id: str | None = None,
         priority: str = "medium",
+        due_date: str | None = None,
     ) -> dict:
         self.get_project(project_id)
         title = title.strip()
@@ -137,6 +141,7 @@ class Store:
         priority_name = str(priority or "").strip().lower()
         if priority_name not in PRIORITIES:
             raise DomainError("优先级必须是 low、medium 或 high")
+        due = _normalize_due_date(due_date)
         if parent_id:
             parent = self.get_task(parent_id)
             if parent["project_id"] != project_id:
@@ -150,16 +155,23 @@ class Store:
             "status": "draft",
             "created_at": _now(),
             "priority": priority_name,
+            "due_date": due,
         }
         self.conn.execute(
-            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority)",
+            "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority,due_date) VALUES (:id,:project_id,:parent_id,:title,:description,:status,:created_at,:priority,:due_date)",
             row,
         )
         self.conn.commit()
         return row
 
-    def list_tasks(self, project_id: str | None = None, status: str | None = None, keyword: str | None = None) -> list[dict]:
-        """按状态和关键字筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
+    def list_tasks(
+        self,
+        project_id: str | None = None,
+        status: str | None = None,
+        keyword: str | None = None,
+        overdue: bool = False,
+    ) -> list[dict]:
+        """按状态、关键字和是否过期筛选，再按优先级从高到低排列。同一优先级按创建时间。"""
         status_name = (status or "").strip()
         if status_name and status_name not in TRANSITIONS:
             raise DomainError("状态必须是 draft、ready、running、review、blocked 或 accepted")
@@ -173,6 +185,9 @@ class Store:
             tasks = [task for task in tasks if task["status"] == status_name]
         if needle:
             tasks = [task for task in tasks if _task_matches(task, needle)]
+        if overdue:
+            today = datetime.now(timezone.utc).date().isoformat()
+            tasks = [task for task in tasks if _is_overdue(task, today)]
         tasks.sort(key=_priority_key)
         return tasks
 
@@ -519,6 +534,25 @@ def build_instruction(store: Store, task: dict) -> str:
             lines.append(f"- {item}")
         lines.append("只允许改动这些路径：" + ", ".join(contract["touches"]))
     return "\n".join(lines)
+
+
+def _normalize_due_date(value: str | None) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise DomainError("截止日期必须是 YYYY-MM-DD")
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise DomainError("截止日期必须是 YYYY-MM-DD") from None
+    return text
+
+
+def _is_overdue(task: dict, today: str) -> bool:
+    """截止日期早于今天（UTC）且尚未验收。当天到期不算过期，没有日期的任务也不算。"""
+    due = task.get("due_date") or ""
+    return bool(due) and due < today and task.get("status") != "accepted"
 
 
 def _priority_key(task: dict) -> tuple:

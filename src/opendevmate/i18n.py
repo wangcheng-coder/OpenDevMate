@@ -136,6 +136,7 @@ EN = {
     "未知工具": "Unknown tool",
     "状态必须是 draft、ready、running、review、blocked 或 accepted": "Status must be draft, ready, running, review, blocked, or accepted",
     "优先级必须是 low、medium 或 high": "Priority must be low, medium, or high",
+    "截止日期必须是 YYYY-MM-DD": "Due date must be YYYY-MM-DD",
 }
 
 PATTERNS = [

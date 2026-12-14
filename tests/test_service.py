@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -212,3 +213,90 @@ def test_api_task_priority_sorts_and_rejects_unknown(tmp_path: Path):
         headers={"Accept-Language": "en"},
     )
     assert english.json()["detail"] == "Priority must be low, medium, or high"
+
+
+def test_due_date_overdue_filter_skips_accepted_and_undated_tasks():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    today = datetime.now(timezone.utc).date()
+    past = (today - timedelta(days=2)).isoformat()
+    future = (today + timedelta(days=2)).isoformat()
+    late_low = store.create_task(project["id"], "低且过期", "补文档", priority="low", due_date=f" {past} ")
+    late_high = store.create_task(project["id"], "高且过期", "先处理", priority="high", due_date=past)
+    store.create_task(project["id"], "还没到", "以后做", due_date=future)
+    store.create_task(project["id"], "今天到期", "今天还不算过期", due_date=today.isoformat())
+    store.create_task(project["id"], "没有日期", "不参与过期筛选")
+    done = store.create_task(project["id"], "已经验收", "过期但已完成", priority="high", due_date=past)
+    store.transition(done["id"], "ready")
+    store.transition(done["id"], "running")
+    store.transition(done["id"], "review")
+    store.add_review(done["id"], "完成", "low", True)
+    assert late_low["due_date"] == past
+    assert store.create_task(project["id"], "空白日期", "", due_date="  ")["due_date"] is None
+    overdue = store.list_tasks(project["id"], overdue=True)
+    assert [task["id"] for task in overdue] == [late_high["id"], late_low["id"]]
+    narrowed = store.list_tasks(project["id"], status="draft", keyword="补文档", overdue=True)
+    assert [task["id"] for task in narrowed] == [late_low["id"]]
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "坏日期", "", due_date="2020-02-31")
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "坏格式", "", due_date="2020/01/01")
+
+
+def test_legacy_tasks_have_no_due_date(tmp_path: Path):
+    legacy = tmp_path / "legacy-due.sqlite3"
+    conn = sqlite3.connect(legacy)
+    conn.executescript(
+        """
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+          repo_url TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT,
+          title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+          created_at TEXT NOT NULL, block_reason TEXT NOT NULL DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'medium'
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO projects VALUES (?,?,?,?,?)",
+        ("p1", "old", "说明", "", "2020-01-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO tasks (id,project_id,parent_id,title,description,status,created_at,priority) VALUES (?,?,?,?,?,?,?,?)",
+        ("t1", "p1", None, "旧任务", "", "draft", "2020-01-01T00:00:00+00:00", "high"),
+    )
+    conn.commit()
+    conn.close()
+    upgraded = Store(str(legacy))
+    assert upgraded.get_task("t1")["due_date"] is None
+    assert upgraded.list_tasks("p1", overdue=True) == []
+
+
+def test_api_due_date_and_overdue_filter(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    past = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+    client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "过期", "priority": "high", "due_date": past},
+    )
+    client.post(f"/api/projects/{created['id']}/tasks", json={"title": "无日期", "priority": "low"})
+    listed = client.get(f"/api/projects/{created['id']}/tasks", params={"overdue": "true"})
+    assert listed.status_code == 200
+    assert [item["title"] for item in listed.json()] == ["过期"]
+    assert listed.json()[0]["due_date"] == past
+    rejected = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "due_date": "明天"},
+    )
+    assert rejected.status_code == 400
+    english = client.post(
+        f"/api/projects/{created['id']}/tasks",
+        json={"title": "坏", "due_date": "明天"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "Due date must be YYYY-MM-DD"
