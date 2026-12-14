@@ -38,6 +38,7 @@ MAX_NOTE = 500
 MAX_WATCHERS = 8
 MAX_LINKS = 8
 MAX_LINK_TITLE = 80
+MAX_BULK = 20
 TAG_RE = re.compile(r"^[\w-]{1,32}$")
 ASSIGNEE_RE = re.compile(r"^[\w.-]{1,64}$")
 
@@ -389,6 +390,54 @@ class Store:
         )
         self.conn.commit()
         return self.get_task(task_id)
+
+    def transition_many(self, task_ids, status: str, reason: str = "") -> list[dict]:
+        """一次改多个任务的状态。任一任务不能改时，全部保持原状。"""
+        if isinstance(task_ids, str) or not isinstance(task_ids, (list, tuple)):
+            raise DomainError("任务编号必须是列表")
+        cleaned = []
+        seen = set()
+        for item in task_ids:
+            text = str(item or "").strip()
+            if not text:
+                raise DomainError("任务编号不能为空")
+            if text in seen:
+                raise DomainError("任务编号重复")
+            seen.add(text)
+            cleaned.append(text)
+        if not cleaned:
+            raise DomainError("至少要有一个任务")
+        if len(cleaned) > MAX_BULK:
+            raise DomainError("一次最多改 20 个任务")
+        prepared = []
+        for task_id in cleaned:
+            task = self.get_task(task_id)
+            if task.get("deleted_at"):
+                raise DomainError("已删除的任务不能改状态")
+            if status not in TRANSITIONS.get(task["status"], set()):
+                raise DomainError(f"不能从 {task['status']} 改为 {status}")
+            if status == "blocked" and not str(reason).strip():
+                raise DomainError("阻塞要写明原因")
+            prepared.append(task)
+        if status == "running":
+            for task in prepared:
+                self._ensure_no_overlap(task)
+            for index, left in enumerate(prepared):
+                left_contract = self.get_contract(left["id"])
+                if left_contract is None:
+                    continue
+                for right in prepared[index + 1 :]:
+                    right_contract = self.get_contract(right["id"])
+                    if right_contract and _ranges_overlap(left_contract["touches"], right_contract["touches"]):
+                        raise DomainError("改动范围与正在执行的任务重叠")
+        block_reason = str(reason).strip() if status == "blocked" else ""
+        for task in prepared:
+            self.conn.execute(
+                "UPDATE tasks SET status=?, block_reason=? WHERE id=?",
+                (status, block_reason, task["id"]),
+            )
+        self.conn.commit()
+        return [self.get_task(task["id"]) for task in prepared]
 
     def split_task(self, task_id: str, titles: list[str]) -> list[dict]:
         parent = self.get_task(task_id)

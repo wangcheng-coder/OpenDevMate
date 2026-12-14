@@ -44,6 +44,12 @@ class TransitionIn(BaseModel):
     reason: str = ""
 
 
+class BulkTransitionIn(BaseModel):
+    task_ids: list[str]
+    status: str
+    reason: str = ""
+
+
 class SplitIn(BaseModel):
     titles: list[str] = Field(min_length=1)
 
@@ -107,7 +113,7 @@ def _mount_console(app: FastAPI) -> None:
 
 
 def create_app(store: Store | None = None, workspace: Path | None = None) -> FastAPI:
-    app = FastAPI(title="OpenDevMate", version="0.1.21")
+    app = FastAPI(title="OpenDevMate", version="0.1.22")
     install(app)
     mount(app)
     _mount_console(app)
@@ -215,6 +221,10 @@ def create_app(store: Store | None = None, workspace: Path | None = None) -> Fas
     @app.get("/api/tasks/{task_id}/links")
     def list_links(task_id: str):
         return run(lambda: app.state.store.list_links(task_id))
+
+    @app.post("/api/tasks/bulk-transition")
+    def bulk_transition(body: BulkTransitionIn):
+        return run(lambda: app.state.store.transition_many(body.task_ids, body.status, body.reason))
 
     @app.post("/api/tasks/{task_id}/transition")
     def transition(task_id: str, body: TransitionIn):

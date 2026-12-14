@@ -160,6 +160,11 @@ EN = {
     "一个任务最多 8 个链接": "A task can have at most 8 links",
     "项目已经归档": "The project is already archived",
     "已归档的项目不能新建任务": "An archived project cannot accept new tasks",
+    "任务编号必须是列表": "Task ids must be a list",
+    "任务编号不能为空": "A task id cannot be empty",
+    "任务编号重复": "Task ids must be unique",
+    "至少要有一个任务": "At least one task is required",
+    "一次最多改 20 个任务": "At most 20 tasks can change status at once",
 }
 
 PATTERNS = [

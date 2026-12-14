@@ -1019,3 +1019,69 @@ def test_api_archive_project_rejects_second_archive(tmp_path: Path):
     rejected = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "新的"})
     assert rejected.status_code == 400
     assert client.get(f"/api/projects/{created['id']}/tasks").json()[0]["status"] == "draft"
+
+
+def test_bulk_transition_rolls_back_when_any_task_cannot_move():
+    store = Store(":memory:")
+    project = store.create_project("demo", "说明")
+    first = store.create_task(project["id"], "甲", "")
+    second = store.create_task(project["id"], "乙", "", priority="high")
+    moved = store.transition_many([f" {first['id']} ", second["id"]], "ready")
+    assert [item["status"] for item in moved] == ["ready", "ready"]
+    store.transition(first["id"], "blocked", "等资料")
+    with pytest.raises(DomainError):
+        store.transition_many([first["id"], second["id"]], "ready")
+    assert store.get_task(first["id"])["status"] == "blocked"
+    assert store.get_task(second["id"])["status"] == "ready"
+    gone = store.create_task(project["id"], "删", "")
+    store.delete_task(gone["id"])
+    with pytest.raises(DomainError):
+        store.transition_many([first["id"], gone["id"]], "ready")
+    assert store.get_task(first["id"])["status"] == "blocked"
+    with pytest.raises(DomainError):
+        store.transition_many([], "ready")
+    with pytest.raises(DomainError):
+        store.transition_many([first["id"], first["id"]], "ready")
+    with pytest.raises(DomainError):
+        store.transition_many([f"t{index}" for index in range(21)], "ready")
+    with pytest.raises(DomainError):
+        store.transition_many("ready", "ready")
+    with pytest.raises(DomainError):
+        store.transition_many([second["id"], "missing"], "blocked", "原因")
+    assert store.get_task(second["id"])["status"] == "ready"
+    blocked = store.transition_many([second["id"]], "blocked", " 等接口 ")
+    assert blocked[0]["status"] == "blocked"
+    assert blocked[0]["block_reason"] == "等接口"
+    fresh = store.create_task(project["id"], "丙", "")
+    with pytest.raises(DomainError):
+        store.transition_many([fresh["id"]], "blocked", "  ")
+    assert store.get_task(fresh["id"])["status"] == "draft"
+
+
+def test_api_bulk_transition_rejects_empty_list(tmp_path: Path):
+    app = create_app(Store(":memory:"), tmp_path)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "demo", "description": "说明"}).json()
+    first = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "甲"}).json()
+    second = client.post(f"/api/projects/{created['id']}/tasks", json={"title": "乙", "priority": "high"}).json()
+    saved = client.post(
+        "/api/tasks/bulk-transition",
+        json={"task_ids": [first["id"], second["id"]], "status": "ready"},
+    )
+    assert saved.status_code == 200
+    assert [item["status"] for item in saved.json()] == ["ready", "ready"]
+    rejected = client.post("/api/tasks/bulk-transition", json={"task_ids": [], "status": "ready"})
+    assert rejected.status_code == 400
+    english = client.post(
+        "/api/tasks/bulk-transition",
+        json={"task_ids": [], "status": "ready"},
+        headers={"Accept-Language": "en"},
+    )
+    assert english.json()["detail"] == "At least one task is required"
+    partial = client.post(
+        "/api/tasks/bulk-transition",
+        json={"task_ids": [first["id"], "missing"], "status": "running"},
+    )
+    assert partial.status_code == 400
+    listed = client.get(f"/api/projects/{created['id']}/tasks")
+    assert [item["status"] for item in listed.json()] == ["ready", "ready"]
