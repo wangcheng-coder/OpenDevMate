@@ -956,13 +956,13 @@ def _normalize_estimate(value) -> float | None:
         except ValueError:
             raise DomainError("预计工时必须是大于 0、不超过 200 的数字") from None
     elif isinstance(value, (int, float)):
-        number = float(value)
+        number = value
     else:
         raise DomainError("预计工时必须是大于 0、不超过 200 的数字")
-    if number <= 0 or number > 200:
+    if not (0 < number <= 200):
         raise DomainError("预计工时必须是大于 0、不超过 200 的数字")
     scaled = round(number * 100)
-    if abs(number * 100 - scaled) > 1e-6:
+    if scaled == 0 or abs(number * 100 - scaled) > 1e-6:
         raise DomainError("预计工时最多两位小数")
     return scaled / 100
 

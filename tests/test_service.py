@@ -1425,3 +1425,19 @@ def test_export_tasks_json_skips_deleted_and_keeps_status(tmp_path: Path):
     assert [item["id"] for item in archived.json()["tasks"]] == [kept["id"]]
     missing = client.get("/api/projects/missing/tasks/export")
     assert missing.status_code == 400
+
+
+@pytest.mark.parametrize("estimate", ["NaN", 1e-12])
+def test_invalid_estimates_fail_cleanly_without_creating_a_task(tmp_path, estimate):
+    client = TestClient(create_app(Store(":memory:"), tmp_path))
+    project = client.post("/api/projects", json={"name": "demo", "description": "estimate test"}).json()
+    path = f"/api/projects/{project['id']}/tasks"
+    assert client.post(path, json={"title": "invalid", "estimate_hours": estimate}).status_code == 400
+    assert client.get(path).json() == []
+
+
+def test_oversize_integer_estimate_is_a_domain_error():
+    store = Store(":memory:")
+    project = store.create_project("demo", "estimate test")
+    with pytest.raises(DomainError):
+        store.create_task(project["id"], "invalid", "", estimate_hours=10 ** 400)
