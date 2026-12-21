@@ -822,12 +822,22 @@ class Store:
             raise DomainError("最近一次测试还有失败，不能验收")
 
     def dashboard(self) -> dict:
-        projects = self.list_projects()
-        visible = {project["id"] for project in projects}
-        tasks = [task for task in self.list_tasks() if task["project_id"] in visible]
+        project_count = self.conn.execute(
+            "SELECT count(*) FROM projects WHERE coalesce(archived_at, '') = ''"
+        ).fetchone()[0]
+        visible_tasks = (
+            " FROM tasks t JOIN projects p ON p.id=t.project_id"
+            " WHERE coalesce(p.archived_at, '')='' AND coalesce(t.deleted_at, '')=''"
+        )
         by_status = {name: 0 for name in TRANSITIONS}
-        for task in tasks:
-            by_status[task["status"]] = by_status.get(task["status"], 0) + 1
+        for status, count in self.conn.execute(
+            "SELECT t.status, count(*)" + visible_tasks + " GROUP BY t.status"
+        ):
+            by_status[status] = count
+        blocked_rows = self.conn.execute(
+            "SELECT t.id, t.title, t.block_reason, t.priority, t.created_at"
+            + visible_tasks + " AND t.status='blocked'"
+        )
         executions = self.conn.execute("SELECT COUNT(*) FROM executions").fetchone()[0]
         failed = self.conn.execute("SELECT COUNT(*) FROM executions WHERE status='failed'").fetchone()[0]
         open_risks = self.conn.execute(
@@ -835,12 +845,11 @@ class Store:
         ).fetchone()[0]
         blocked = [
             {"id": task["id"], "title": task["title"], "reason": task.get("block_reason") or ""}
-            for task in tasks
-            if task["status"] == "blocked"
+            for task in sorted((dict(row) for row in blocked_rows), key=_priority_key)
         ]
         return {
-            "project_count": len(projects),
-            "task_count": len(tasks),
+            "project_count": project_count,
+            "task_count": sum(by_status.values()),
             "tasks_by_status": by_status,
             "execution_count": executions,
             "failed_execution_count": failed,
