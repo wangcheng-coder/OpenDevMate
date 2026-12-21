@@ -271,6 +271,11 @@ class Store:
         if project_id:
             conditions.append("project_id = ?")
             params.append(project_id)
+        if not include_deleted:
+            conditions.append("COALESCE(deleted_at, '') = ''")
+        if status_name:
+            conditions.append("status = ?")
+            params.append(status_name)
         if soon_days is not None:
             # due_date is stored in normalized ISO date order. Compute the UTC
             # window once and avoid decoding tags on rows outside the window.
@@ -280,10 +285,6 @@ class Store:
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.conn.execute("SELECT * FROM tasks" + where + " ORDER BY created_at", params)
         tasks = [_present_task(row) for row in rows]
-        if not include_deleted:
-            tasks = [task for task in tasks if not task.get("deleted_at")]
-        if status_name:
-            tasks = [task for task in tasks if task["status"] == status_name]
         if needle:
             tasks = [task for task in tasks if _task_matches(task, needle)]
         if wanted_tag:
