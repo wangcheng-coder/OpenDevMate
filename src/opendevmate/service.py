@@ -99,6 +99,7 @@ class Store:
               id TEXT PRIMARY KEY, project_id TEXT NOT NULL, payload_json TEXT NOT NULL,
               created_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_scans_project_time ON scans(project_id, created_at);
             CREATE TABLE IF NOT EXISTS contracts (
               task_id TEXT PRIMARY KEY, acceptance_json TEXT NOT NULL, touches_json TEXT NOT NULL
             );
@@ -623,7 +624,7 @@ class Store:
 
     def latest_scan(self, project_id: str) -> dict | None:
         row = self.conn.execute(
-            "SELECT * FROM scans WHERE project_id=? ORDER BY created_at DESC LIMIT 1", (project_id,)
+            "SELECT * FROM scans WHERE project_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (project_id,)
         ).fetchone()
         if row is None:
             return None
