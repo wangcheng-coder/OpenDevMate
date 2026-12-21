@@ -1127,18 +1127,25 @@ def import_github_issues(store: Store, project_id: str, issues: list[dict], toke
     """导入 GitHub Issue。没有 Token 时不访问外部服务，也不覆盖本地任务。"""
     if not token_present:
         raise DomainError("没有 Token，本地任务仍可使用")
-    existing = store.list_tasks(project_id)
+    # Read marker candidates only. The first line is the exact identity;
+    # body mentions, other projects and soft-deleted tasks are not matches.
+    rows = store.conn.execute(
+        "SELECT description FROM tasks WHERE project_id=?"
+        " AND coalesce(deleted_at, '')='' AND description LIKE 'github:%'",
+        (project_id,),
+    )
+    markers = {row["description"].partition("\n")[0] for row in rows}
     created = []
     for issue in issues:
         number = int(issue["number"])
         marker = f"github:{number}"
-        if any((task["description"] or "").split("\n", 1)[0] == marker for task in existing):
+        if marker in markers:
             continue
         title = _redact_secrets(f"[GitHub #{number}] {str(issue.get('title') or '').strip()}")
         body = _redact_secrets(str(issue.get("body") or ""))
         task = store.create_task(project_id, title, f"{marker}\n{body}")
         created.append(task)
-        existing.append(task)
+        markers.add(marker)
     return created
 
 
