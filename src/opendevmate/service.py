@@ -318,24 +318,21 @@ class Store:
     def export_activity(self, project_id: str, include_deleted: bool = False) -> dict:
         """导出活动备注 JSON。默认不含已软删除任务上的备注，也不改任务状态。"""
         self.get_project(project_id)
-        tasks = self.list_tasks(project_id, include_deleted=True)
-        notes = []
-        for task in tasks:
-            if task.get("deleted_at") and not include_deleted:
-                continue
-            for note in self.list_notes(task["id"]):
-                row = {
-                    "id": note["id"],
-                    "task_id": task["id"],
-                    "task_title": task.get("title") or "",
-                    "author": note.get("author") or "",
-                    "body": note.get("body") or "",
-                    "created_at": note.get("created_at"),
-                }
-                if include_deleted:
-                    row["deleted_at"] = task.get("deleted_at")
-                notes.append(row)
-        notes.sort(key=lambda item: (item.get("created_at") or "", item.get("id") or ""))
+        # Read the export in a single snapshot, without loading tasks without notes.
+        query = """
+            SELECT n.id, n.task_id, t.title AS task_title, n.author, n.body, n.created_at
+        """
+        if include_deleted:
+            query += ", t.deleted_at"
+        query += """
+            FROM task_notes AS n
+            JOIN tasks AS t ON t.id = n.task_id
+            WHERE t.project_id = ?
+        """
+        if not include_deleted:
+            query += " AND COALESCE(t.deleted_at, '') = ''"
+        query += " ORDER BY n.created_at, n.id"
+        notes = [dict(row) for row in self.conn.execute(query, (project_id,))]
         return {"version": 1, "project_id": project_id, "notes": notes}
 
     def add_note(self, task_id: str, body: str, author: str = "") -> dict:
