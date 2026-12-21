@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -858,20 +859,24 @@ def scan_directory(root: Path, base: Path, limit: int = 5000) -> dict:
     languages: dict[str, int] = {}
     modules: dict[str, int] = {}
     files = 0
-    for path in root.rglob("*"):
-        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
-            continue
-        if not path.is_file():
-            continue
-        files += 1
-        if files > limit:
-            raise DomainError(f"文件数超过 {limit}，请缩小扫描目录")
-        lang = LANGS.get(path.suffix.lower())
-        if lang:
-            languages[lang] = languages.get(lang, 0) + 1
-        relative = path.relative_to(root)
-        top = relative.parts[0] if len(relative.parts) > 1 else "(root)"
-        modules[top] = modules.get(top, 0) + 1
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        # Prune before descending: large vendor/build trees must not be enumerated.
+        dirs[:] = [name for name in dirs if name not in SKIP_DIRS]
+        for name in names:
+            if name in SKIP_DIRS:
+                continue
+            path = Path(directory) / name
+            if not path.is_file():
+                continue
+            files += 1
+            if files > limit:
+                raise DomainError(f"文件数超过 {limit}，请缩小扫描目录")
+            lang = LANGS.get(path.suffix.lower())
+            if lang:
+                languages[lang] = languages.get(lang, 0) + 1
+            relative = path.relative_to(root)
+            top = relative.parts[0] if len(relative.parts) > 1 else "(root)"
+            modules[top] = modules.get(top, 0) + 1
     return {
         "root": str(root),
         "file_count": files,
