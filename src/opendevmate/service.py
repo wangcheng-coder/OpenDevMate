@@ -562,6 +562,8 @@ class Store:
                 if left_contract is None:
                     continue
                 for right in prepared[index + 1 :]:
+                    if left["project_id"] != right["project_id"]:
+                        continue
                     right_contract = self.get_contract(right["id"])
                     if right_contract and _ranges_overlap(left_contract["touches"], right_contract["touches"]):
                         raise DomainError("改动范围与正在执行的任务重叠")
