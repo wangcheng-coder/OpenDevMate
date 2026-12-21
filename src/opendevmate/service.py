@@ -264,10 +264,19 @@ class Store:
             raise DomainError("不能同时按负责人和未分配筛选")
         if overdue and soon_days is not None:
             raise DomainError("不能同时按已过期和即将到期筛选")
+        conditions = []
+        params = []
         if project_id:
-            rows = self.conn.execute("SELECT * FROM tasks WHERE project_id=? ORDER BY created_at", (project_id,))
-        else:
-            rows = self.conn.execute("SELECT * FROM tasks ORDER BY created_at")
+            conditions.append("project_id = ?")
+            params.append(project_id)
+        if soon_days is not None:
+            # due_date is stored in normalized ISO date order. Compute the UTC
+            # window once and avoid decoding tags on rows outside the window.
+            today = datetime.now(timezone.utc).date()
+            conditions.append("status != 'accepted' AND due_date BETWEEN ? AND ?")
+            params.extend([today.isoformat(), (today + timedelta(days=soon_days)).isoformat()])
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        rows = self.conn.execute("SELECT * FROM tasks" + where + " ORDER BY created_at", params)
         tasks = [_present_task(row) for row in rows]
         if not include_deleted:
             tasks = [task for task in tasks if not task.get("deleted_at")]
@@ -284,9 +293,6 @@ class Store:
         if overdue:
             today = datetime.now(timezone.utc).date().isoformat()
             tasks = [task for task in tasks if _is_overdue(task, today)]
-        if soon_days is not None:
-            today = datetime.now(timezone.utc).date().isoformat()
-            tasks = [task for task in tasks if _is_due_soon(task, today, soon_days)]
         tasks.sort(key=_priority_key)
         return tasks
 
@@ -1045,16 +1051,6 @@ def _is_overdue(task: dict, today: str) -> bool:
     """截止日期早于今天（UTC）且尚未验收。当天到期不算过期，没有日期的任务也不算。"""
     due = task.get("due_date") or ""
     return bool(due) and due < today and task.get("status") != "accepted"
-
-
-def _is_due_soon(task: dict, today: str, days: int) -> bool:
-    """截止日期落在今天到今天加 N 天（UTC），且尚未验收。已过期和没有日期的任务不算。"""
-    due = task.get("due_date") or ""
-    if not due or task.get("status") == "accepted":
-        return False
-    start = datetime.strptime(today, "%Y-%m-%d").date()
-    end = (start + timedelta(days=days)).isoformat()
-    return today <= due <= end
 
 
 def _priority_key(task: dict) -> tuple:
