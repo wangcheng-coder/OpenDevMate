@@ -486,21 +486,18 @@ class Store:
         return [dict(row) for row in rows]
 
     def _dependency_reaches(self, start_id: str, target_id: str) -> bool:
-        seen = set()
-        stack = [start_id]
-        while stack:
-            current = stack.pop()
-            if current == target_id:
-                return True
-            if current in seen:
-                continue
-            seen.add(current)
-            rows = self.conn.execute(
-                "SELECT depends_on FROM task_dependencies WHERE task_id=?",
-                (current,),
-            )
-            stack.extend(row[0] for row in rows)
-        return False
+        # UNION visits each task only once, even in a diamond or legacy cycle.
+        row = self.conn.execute(
+            """WITH RECURSIVE reachable(id) AS (
+                   SELECT ?
+                   UNION
+                   SELECT d.depends_on
+                   FROM task_dependencies AS d JOIN reachable AS r ON d.task_id = r.id
+               )
+               SELECT 1 FROM reachable WHERE id = ? LIMIT 1""",
+            (start_id, target_id),
+        ).fetchone()
+        return row is not None
 
     def get_task(self, task_id: str) -> dict:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
